@@ -137,20 +137,16 @@ extension on BatchNetwork {
       }
     }
 
-    // An input's volatility parents are noise parents: Σ κ μ̂ without the
-    // MGF terms is the log variance of its observation noise.
+    // Volatility parents enter at their predicted means (pyhgf #484). An
+    // input's volatility parents are noise parents: Σ κ μ̂ is the log
+    // variance of its observation noise.
     final isInput = _isLeaf[i] == 1;
     final volpK = _volpK;
     final volStart = _volpStart[i], volEnd = _volpStart[i + 1];
     for (var k = volStart; k < volEnd; k++) {
       final pb = _volpIdx[k] * nb + lo, kb = k * nb + lo;
       for (var j = 0; j < m; j++) {
-        final kappa = volpK[kb + j];
-        totalVolatility[j] += kappa * expectedMean[pb + j];
-        if (!isInput) {
-          totalVolatility[j] +=
-              (kappa * kappa) / (2.0 * expectedPrecision[pb + j]);
-        }
+        totalVolatility[j] += volpK[kb + j] * expectedMean[pb + j];
       }
     }
 
@@ -446,10 +442,11 @@ extension on BatchNetwork {
   @pragma('vm:prefer-inline')
   @pragma('wasm:prefer-inline')
   @pragma('vm:unsafe:no-bounds-checks')
-  double _bRelaxedGain(int c, int ce, bool meanField) {
+  double _bRelaxedGain(int c, int b, int e, bool meanField, double t) {
+    final ce = c * _b + e;
     final cep = _expectedPrecision[ce];
     if (meanField || _kind[c] != _kindContinuous) return cep;
-    final cond = _conditionalExpectedPrecision[ce];
+    final cond = _bEdgeConditional(c, b, e, t);
     if (_isLeaf[c] == 1) return cond;
     final cp = _precision[ce];
     return cond * cp / (cond + (cp - cep));
@@ -458,13 +455,32 @@ extension on BatchNetwork {
   @pragma('vm:prefer-inline')
   @pragma('wasm:prefer-inline')
   @pragma('vm:unsafe:no-bounds-checks')
-  double _bRelaxedEffective(int c, int ce, bool meanField) {
+  double _bRelaxedEffective(int c, int b, int e, bool meanField, double t) {
+    final ce = c * _b + e;
     final cep = _expectedPrecision[ce];
     if (meanField || _kind[c] != _kindContinuous) return cep;
-    final cond = _conditionalExpectedPrecision[ce];
+    final cond = _bEdgeConditional(c, b, e, t);
     if (_isLeaf[c] == 1) return cond;
     final piY = _precision[ce] - cep;
     return cond * piY / (cond + piY);
+  }
+
+  /// π̄_{c|b} of element [e] (`Network._edgeConditional`, pyhgf #483).
+  @pragma('vm:unsafe:no-bounds-checks')
+  double _bEdgeConditional(int c, int b, int e, double t) {
+    final nb = _b;
+    final timeScale = _isLeaf[c] == 1 ? 1.0 : t;
+    var other = 0.0;
+    for (var k = _vpStart[c], end = _vpStart[c + 1]; k < end; k++) {
+      final p = _vpIdx[k];
+      if (p == b) continue;
+      final pe = p * nb + e;
+      final cf = _couplingFn[p];
+      final slope = cf == 0 ? 1.0 : _couplingOf(cf, p).df(_expectedMean[pe]);
+      final coeff = timeScale * _vpK[k * nb + e] * slope;
+      other += coeff * coeff / _expectedPrecision[pe];
+    }
+    return 1.0 / (1.0 / _conditionalExpectedPrecision[c * nb + e] + other);
   }
 
   /// `out[j]` = the precision increment from the value children of [i]
@@ -498,8 +514,11 @@ extension on BatchNetwork {
           final alpha = ts * vcK[kb + j];
           const gPrimeSq = 1.0, secondTerm = 0.0;
           out[j] +=
-              (_bRelaxedEffective(c, ce, meanField) * alpha * alpha * gPrimeSq -
-                  _bRelaxedGain(c, ce, meanField) * secondTerm) *
+              (_bRelaxedEffective(c, i, lo + j, meanField, t) *
+                      alpha *
+                      alpha *
+                      gPrimeSq -
+                  _bRelaxedGain(c, i, lo + j, meanField, t) * secondTerm) *
               observed[ce];
         }
       } else {
@@ -513,8 +532,11 @@ extension on BatchNetwork {
           final secondTerm =
               alpha * fn.d2f(parentMean) * _valuePredictionError[ce];
           out[j] +=
-              (_bRelaxedEffective(c, ce, meanField) * alpha * alpha * gPrimeSq -
-                  _bRelaxedGain(c, ce, meanField) * secondTerm) *
+              (_bRelaxedEffective(c, i, lo + j, meanField, t) *
+                      alpha *
+                      alpha *
+                      gPrimeSq -
+                  _bRelaxedGain(c, i, lo + j, meanField, t) * secondTerm) *
               observed[ce];
         }
       }
@@ -555,7 +577,7 @@ extension on BatchNetwork {
             (ts *
                 vcK[kb + j] *
                 gPrime *
-                _bRelaxedGain(c, ce, meanField) /
+                _bRelaxedGain(c, i, lo + j, meanField, t) /
                 nodePrecision[j]) *
             childVape;
       }
@@ -660,17 +682,6 @@ extension on BatchNetwork {
     return tv;
   }
 
-  @pragma('vm:unsafe:no-bounds-checks')
-  double _bMgfTerms(int c, int e) {
-    final nb = _b;
-    var sum = 0.0;
-    for (var k = _volpStart[c], end = _volpStart[c + 1]; k < end; k++) {
-      final kappa = _volpK[k * nb + e];
-      sum += kappa * kappa / (2.0 * _expectedPrecision[_volpIdx[k] * nb + e]);
-    }
-    return sum;
-  }
-
   @pragma('vm:prefer-inline')
   @pragma('wasm:prefer-inline')
   @pragma('vm:unsafe:no-bounds-checks')
@@ -739,7 +750,6 @@ extension on BatchNetwork {
     // mean.
     _bObservedChildren(i, lo, m, flags);
     _bValuePrecisionWpe(i, lo, m, meanField, t, wpe);
-    final mgf = !meanField;
     final volcK = _volcK;
     final eff = _effectivePrecision,
         vopeC = _volatilityPredictionError,
@@ -763,8 +773,7 @@ extension on BatchNetwork {
         continue;
       }
       for (var j = 0; j < m; j++) {
-        var tonic = _bEffectiveTonicVolatility(i, c, lo + j);
-        if (mgf) tonic += _bMgfTerms(c, lo + j);
+        final tonic = _bEffectiveTonicVolatility(i, c, lo + j);
         wpe[j] += _bEhgfVolatilityIncrement(
           cb + j,
           volcK[kb + j],

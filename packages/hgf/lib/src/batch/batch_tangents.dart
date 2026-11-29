@@ -53,6 +53,11 @@ final class _TangentScratch {
       c7 = Float64List(stride),
       c8 = Float64List(stride),
       c9 = Float64List(stride),
+      x0 = Float64List(stride),
+      x1 = Float64List(stride),
+      x2 = Float64List(stride),
+      x3 = Float64List(stride),
+      x4 = Float64List(stride),
       row0 = Float64List(k),
       dCoupling = Float64List(maxChildren * stride * k),
       dTonic = Float64List(maxChildren * stride * k),
@@ -69,6 +74,10 @@ final class _TangentScratch {
 
   /// Per-element partial derivatives of a stage.
   final Float64List c0, c1, c2, c3, c4, c5, c6, c7, c8, c9;
+
+  /// The edge conditionals π̄_{c|b} of a value child and the partials that
+  /// chain through them (`_tEdgeConditionalChain`).
+  final Float64List x0, x1, x2, x3, x4;
 
   /// One value's tangents (the unbounded update's per-element helper).
   final Float64List row0;
@@ -239,8 +248,8 @@ extension on BatchNetwork {
       }
     }
 
-    // Volatility parents: ω̃ += κ μ̂ₚ (+ κ² / 2π̂ₚ). An input's are noise
-    // parents: without the MGF terms, ω̃ is its log noise variance.
+    // Volatility parents: ω̃ += κ μ̂ₚ, at their predicted means (pyhgf #484).
+    // An input's are noise parents: ω̃ is its log noise variance.
     final isInput = _isLeaf[i] == 1;
     final volpK = _volpK, dVolpK = _dVolpK;
     final volStart = _volpStart[i], volEnd = _volpStart[i + 1];
@@ -252,23 +261,13 @@ extension on BatchNetwork {
         final pMean = expectedMean[pb + j];
         tv[j] += kappa * pMean;
         c0[j] = pMean; // ∂ω̃/∂κ
-        c1[j] = 0.0; // −∂ω̃/∂π̂ₚ
-        if (!meanField && !isInput) {
-          final pPrec = expectedPrecision[pb + j];
-          tv[j] += (kappa * kappa) / (2.0 * pPrec);
-          final invP = 1.0 / pPrec;
-          c0[j] += kappa * invP;
-          c1[j] = 0.5 * kappa * kappa * invP * invP;
-        }
       }
       for (var ad = 0; ad < _nActive; ad++) {
         final d = _activeDirs[ad];
         final pt = (p * k + d) * nb + lo, et = (e * k + d) * nb + lo;
         final so = d * st;
         for (var j = 0; j < m; j++) {
-          dTv[so + j] +=
-              volpK[kb + j] * dExpectedMean[pt + j] -
-              c1[j] * dExpectedPrecision[pt + j];
+          dTv[so + j] += volpK[kb + j] * dExpectedMean[pt + j];
         }
         if (!_zeroVolpK) {
           for (var j = 0; j < m; j++) {
@@ -690,6 +689,91 @@ extension on BatchNetwork {
   int _relaxedMode(int c, bool meanField) =>
       meanField || _kind[c] != _kindContinuous ? 0 : (_isLeaf[c] == 1 ? 1 : 2);
 
+  /// `out[j]` = π̄_{c|b} of element `lo + j` (`_bEdgeConditional`).
+  @pragma('vm:unsafe:no-bounds-checks')
+  void _tEdgeConditionals(
+    int c,
+    int b,
+    int lo,
+    int m,
+    double t,
+    Float64List out,
+  ) {
+    for (var j = 0; j < m; j++) {
+      out[j] = _bEdgeConditional(c, b, lo + j, t);
+    }
+  }
+
+  /// Takes the partials `qC[j]` on the edge conditional
+  /// π̄_{c|b} = 1 / (1/π̄c + O) ([edgeCond]) on to the child's π̄c, in place,
+  /// and adds `−qC π̄_{c|b}² dO` to [dOut], where
+  /// O = Σ_{m≠b} (τ α_m g'(μ̂_m))² / π̂_m runs over the other value parents
+  /// of [c] (pyhgf #483).
+  @pragma('vm:unsafe:no-bounds-checks')
+  void _tEdgeConditionalChain(
+    int c,
+    int b,
+    int lo,
+    int m,
+    double tau,
+    Float64List edgeCond,
+    Float64List qC,
+    Float64List dOut,
+  ) {
+    final nb = _b, k = _k, st = _s.stride, ts = _ts;
+    final cond = _conditionalExpectedPrecision;
+    final r = ts.x1, cA = ts.x2, cM = ts.x3, cP = ts.x4;
+    final cb = c * nb + lo;
+    for (var j = 0; j < m; j++) {
+      final ec = edgeCond[j];
+      final q = ec / cond[cb + j];
+      r[j] = -qC[j] * ec * ec;
+      qC[j] *= q * q;
+    }
+    final expectedMean = _expectedMean, expectedPrecision = _expectedPrecision;
+    final dExpectedMean = _dExpectedMean, dEP = _dExpectedPrecision;
+    final vpK = _vpK, dVpK = _dVpK;
+    for (var q = _vpStart[c], qEnd = _vpStart[c + 1]; q < qEnd; q++) {
+      final p = _vpIdx[q];
+      if (p == b) continue;
+      final pb = p * nb + lo, qb = q * nb + lo;
+      final cf = _couplingFn[p];
+      final fn = cf == 0 ? null : _couplingOf(cf, p);
+      for (var j = 0; j < m; j++) {
+        final alpha = vpK[qb + j];
+        final double g1, g2;
+        if (fn == null) {
+          g1 = 1.0;
+          g2 = 0.0;
+        } else {
+          final mu = expectedMean[pb + j];
+          g1 = fn.df(mu);
+          g2 = fn.d2f(mu);
+        }
+        final invP = 1.0 / expectedPrecision[pb + j];
+        final co = tau * alpha * g1;
+        // d(co² / π̂) = (2 co dco − (co² / π̂) dπ̂) / π̂, dco = τ (dα g' + α g'' dμ̂).
+        final rr = r[j] * 2.0 * co * tau * invP;
+        cA[j] = rr * g1;
+        cM[j] = rr * alpha * g2;
+        cP[j] = r[j] * co * co * invP * invP;
+      }
+      for (var ad = 0; ad < _nActive; ad++) {
+        final d = _activeDirs[ad];
+        final pt = (p * k + d) * nb + lo, so = d * st;
+        for (var j = 0; j < m; j++) {
+          dOut[so + j] += cM[j] * dExpectedMean[pt + j] - cP[j] * dEP[pt + j];
+        }
+        if (!_zeroVpK) {
+          final qt = (q * k + d) * nb + lo;
+          for (var j = 0; j < m; j++) {
+            dOut[so + j] += cA[j] * dVpK[qt + j];
+          }
+        }
+      }
+    }
+  }
+
   /// `dOut[d * stride + j] += qE[j] dπ̂ + qC[j] dπ̂c + qP[j] dπ` of child [c]
   /// (expected, conditional expected and posterior precision) for each
   /// direction, reading only the precisions [mode] involves (mode 0: π̂
@@ -732,15 +816,17 @@ extension on BatchNetwork {
   }
 
   /// The relaxed gain G of child element [ce] (`_bRelaxedGain`) and, in
-  /// mode 2, its partials `(∂G/∂π̂, ∂G/∂π̂c, ∂G/∂π)` scaled by [scale] into
-  /// `qE[j]`, `qC[j]`, `qP[j]` (in modes 0 and 1, `scale` goes to the one
-  /// precision G is).
+  /// mode 2, its partials `(∂G/∂π̂, ∂G/∂π̄_{c|b}, ∂G/∂π)` scaled by [scale]
+  /// into `qE[j]`, `qC[j]`, `qP[j]` (in modes 0 and 1, `scale` goes to the
+  /// one precision G is). [cc] is the edge conditional π̄_{c|b}
+  /// (`_bEdgeConditional`); `_tEdgeConditionalChain` takes `qC` on to π̄c.
   @pragma('vm:prefer-inline')
   @pragma('wasm:prefer-inline')
   @pragma('vm:unsafe:no-bounds-checks')
   void _tGainPartials(
     int mode,
     int ce,
+    double cc,
     double gain,
     double scale,
     int j,
@@ -753,8 +839,7 @@ extension on BatchNetwork {
     } else if (mode == 1) {
       qC[j] = scale;
     } else {
-      final cep = _expectedPrecision[ce];
-      final cc = _conditionalExpectedPrecision[ce], cp = _precision[ce];
+      final cep = _expectedPrecision[ce], cp = _precision[ce];
       final s = scale / (cc + (cp - cep));
       qC[j] = (cp - gain) * s;
       qP[j] = (cc - gain) * s;
@@ -787,21 +872,22 @@ extension on BatchNetwork {
     final cf = _couplingFn[i];
     final fn = cf == 0 ? null : _couplingOf(cf, i);
     final mean = _mean, vcK = _vcK, observed = _observed;
-    final ep = _expectedPrecision,
-        cond = _conditionalExpectedPrecision,
-        prec = _precision;
+    final ep = _expectedPrecision, prec = _precision;
     final dMean = _dMean, dVcK = _dVcK, dVape = _dValuePredictionError;
     // Partials of the increment: on the child's three precisions (via E and
-    // G), on α, on the parent's mean and on the child's δ.
+    // G, with π̄_{c|i} in place of π̄c), on α, on the parent's mean and on
+    // the child's δ.
     final qE = ts.c0, qC = ts.c1, qP = ts.c2;
     final cA = ts.c3, cM = ts.c4, cV = ts.c5;
     final gE = ts.c6, gC = ts.c7, gP = ts.c8;
+    final edgeCond = ts.x0;
     for (var e = start; e < end; e++) {
       final c = _vcIdx[e];
       final cb = c * nb + lo, kb = e * nb + lo;
       final mode = _relaxedMode(c, meanField);
       // t·α for a state child (pyhgf #478); ∂/∂vcK = tau ∂/∂α.
       final tau = _kind[c] == _kindContinuous && _isLeaf[c] == 0 ? t : 1.0;
+      if (mode != 0) _tEdgeConditionals(c, i, lo, m, t, edgeCond);
       for (var j = 0; j < m; j++) {
         final ce = cb + j;
         final alpha = tau * vcK[kb + j];
@@ -814,10 +900,10 @@ extension on BatchNetwork {
           eff = ep[ce];
           eE = 1.0;
         } else if (mode == 1) {
-          eff = cond[ce];
+          eff = edgeCond[j];
           eC = 1.0;
         } else {
-          final cep = ep[ce], cc = cond[ce];
+          final cep = ep[ce], cc = edgeCond[j];
           final piY = prec[ce] - cep;
           final den = cc + piY;
           eff = cc * piY / den;
@@ -830,7 +916,7 @@ extension on BatchNetwork {
           const gPrimeSq = 1.0, secondTerm = 0.0;
           out[j] +=
               (eff * alpha * alpha * gPrimeSq -
-                  _bRelaxedGain(c, ce, meanField) * secondTerm) *
+                  _bRelaxedGain(c, i, lo + j, meanField, t) * secondTerm) *
               obs;
           final a2 = alpha * alpha * obs;
           qE[j] = a2 * eE;
@@ -840,7 +926,7 @@ extension on BatchNetwork {
           continue;
         }
         // Nonlinear coupling: (E α² g'² − G α g'' δ) obs.
-        final gain = _bRelaxedGain(c, ce, meanField);
+        final gain = _bRelaxedGain(c, i, lo + j, meanField, t);
         final parentMean = mean[base + j];
         final gp = fn.df(parentMean);
         final g2 = fn.d2f(parentMean);
@@ -852,7 +938,17 @@ extension on BatchNetwork {
         gE[j] = 0.0;
         gC[j] = 0.0;
         gP[j] = 0.0;
-        _tGainPartials(mode, ce, gain, -secondTerm * obs, j, gE, gC, gP);
+        _tGainPartials(
+          mode,
+          ce,
+          mode == 0 ? 0.0 : edgeCond[j],
+          gain,
+          -secondTerm * obs,
+          j,
+          gE,
+          gC,
+          gP,
+        );
         final cE = alpha * alpha * gPrimeSq * obs;
         qE[j] = cE * eE + gE[j];
         qC[j] = cE * eC + gC[j];
@@ -862,6 +958,9 @@ extension on BatchNetwork {
             (eff * alpha * alpha * 2.0 * gp * g2 - gain * alpha * g3 * vape) *
             obs;
         cV[j] = -gain * alpha * g2 * obs;
+      }
+      if (mode != 0) {
+        _tEdgeConditionalChain(c, i, lo, m, tau, edgeCond, qC, dOut);
       }
       _tAddChildPrecisions(c, lo, m, mode, qE, qC, qP, dOut);
       for (var ad = 0; ad < _nActive; ad++) {
@@ -917,11 +1016,13 @@ extension on BatchNetwork {
     final dMean = _dMean, dVcK = _dVcK, dVape = _dValuePredictionError;
     final qE = ts.c0, qC = ts.c1, qP = ts.c2;
     final cA = ts.c3, cM = ts.c4, cP = ts.c5, cV = ts.c6;
+    final edgeCond = ts.x0;
     for (var e = start; e < end; e++) {
       final c = _vcIdx[e];
       final cb = c * nb + lo, kb = e * nb + lo;
       final mode = _relaxedMode(c, meanField);
       final tau = _kind[c] == _kindContinuous && _isLeaf[c] == 0 ? t : 1.0;
+      if (mode != 0) _tEdgeConditionals(c, i, lo, m, t, edgeCond);
       for (var j = 0; j < m; j++) {
         final ce = cb + j;
         final parentMean = fn == null ? 0.0 : mean[base + j];
@@ -929,7 +1030,7 @@ extension on BatchNetwork {
         final obs = observed[ce];
         final childVape = vape[ce] * obs;
         final alpha = tau * vcK[kb + j];
-        final gain = _bRelaxedGain(c, ce, meanField);
+        final gain = _bRelaxedGain(c, i, lo + j, meanField, t);
         final p = nodePrecision[j];
         final a = alpha * gPrime * gain / p;
         out[j] += a * childVape;
@@ -944,6 +1045,7 @@ extension on BatchNetwork {
         _tGainPartials(
           mode,
           ce,
+          mode == 0 ? 0.0 : edgeCond[j],
           gain,
           alpha * gPrime * invP * childVape,
           j,
@@ -951,6 +1053,9 @@ extension on BatchNetwork {
           qC,
           qP,
         );
+      }
+      if (mode != 0) {
+        _tEdgeConditionalChain(c, i, lo, m, tau, edgeCond, qC, dOut);
       }
       _tAddChildPrecisions(c, lo, m, mode, qE, qC, qP, dOut);
       for (var ad = 0; ad < _nActive; ad++) {
@@ -1245,7 +1350,6 @@ extension on BatchNetwork {
     // mean.
     _bObservedChildren(i, lo, m, flags);
     _tValuePrecisionWpe(i, lo, m, meanField, t, wpe, dWpe);
-    final mgf = !meanField;
     final volpK = _volpK, dVolpK = _dVolpK, volcK = _volcK, dVolcK = _dVolcK;
     final expectedPrecision = _expectedPrecision, dEP = _dExpectedPrecision;
     final cond = _conditionalExpectedPrecision;
@@ -1262,7 +1366,7 @@ extension on BatchNetwork {
       }
       final cb = c * nb + lo, kb = e * nb + lo;
       // The child's effective tonic volatility seen from i (its other
-      // volatility parents), plus the MGF terms, and their tangents.
+      // volatility parents), and its tangents.
       for (var j = 0; j < m; j++) {
         tonic[j] = _tonicVolatility[cb + j];
       }
@@ -1291,36 +1395,6 @@ extension on BatchNetwork {
                 dVolpK[qt + j] * expectedMean[pb + j] +
                 volpK[qb + j] * dExpectedMean[pt + j];
           }
-        }
-      }
-      if (mgf) {
-        // `_bMgfTerms`, summed per element before it is added.
-        final mgfSum = s.f5;
-        for (var j = 0; j < m; j++) {
-          mgfSum[j] = 0.0;
-        }
-        for (var q = _volpStart[c], qEnd = _volpStart[c + 1]; q < qEnd; q++) {
-          final p = _volpIdx[q];
-          final pb = p * nb + lo, qb = q * nb + lo;
-          for (var j = 0; j < m; j++) {
-            final kappa = volpK[qb + j], pp = expectedPrecision[pb + j];
-            mgfSum[j] += kappa * kappa / (2.0 * pp);
-          }
-          for (var ad = 0; ad < _nActive; ad++) {
-            final d = _activeDirs[ad];
-            final pt = (p * k + d) * nb + lo, qt = (q * k + d) * nb + lo;
-            final so = d * st;
-            for (var j = 0; j < m; j++) {
-              final kappa = volpK[qb + j], pp = expectedPrecision[pb + j];
-              final invP = 1.0 / pp;
-              dTonic[so + j] +=
-                  kappa * invP * dVolpK[qt + j] -
-                  0.5 * kappa * kappa * invP * invP * dEP[pt + j];
-            }
-          }
-        }
-        for (var j = 0; j < m; j++) {
-          tonic[j] += mgfSum[j];
         }
       }
       // `_bEhgfVolatilityIncrement` and the partials of the increment.

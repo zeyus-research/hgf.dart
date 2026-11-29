@@ -181,14 +181,23 @@ extension SequentialFitKernel on DeepKernels {
     for (var l = 1; l < (_reachTop ? nLayers : top); l++) {
       final cl = _l[l - 1];
       final cols = layers[l].weights!.cols;
+      b.writeln('    for (var r = lid; r < ${layers[l].size}u; r += $wg) {');
+      if (_integrates(l - 1)) {
+        b
+          ..writeln('      let s = 0u;')
+          ..writeln(edgeSums(l, (j) => j));
+      } else {
+        b
+          ..writeln('      var acc0 = 0.0f; var acc1 = 0.0f;')
+          ..writeln('      for (var j = 0u; j < ${layers[l - 1].size}u; j++) {')
+          ..writeln(
+            '        let w = ${_p(_l[l].weights!, 'j * ${cols}u + r')};',
+          )
+          ..writeln('        acc0 += w * ${_at(cl.gain!, 'j')};')
+          ..writeln('        acc1 += w * w * ${_at(cl.effc!, 'j')};')
+          ..writeln('      }');
+      }
       b
-        ..writeln('    for (var r = lid; r < ${layers[l].size}u; r += $wg) {')
-        ..writeln('      var acc0 = 0.0f; var acc1 = 0.0f;')
-        ..writeln('      for (var j = 0u; j < ${layers[l - 1].size}u; j++) {')
-        ..writeln('        let w = ${_p(_l[l].weights!, 'j * ${cols}u + r')};')
-        ..writeln('        acc0 += w * ${_at(cl.gain!, 'j')};')
-        ..writeln('        acc1 += w * w * ${_at(cl.effc!, 'j')};')
-        ..writeln('      }')
         ..writeln('      let c = 0u;')
         ..writeln('      {')
         ..writeln(_posteriorEpilogue(l))

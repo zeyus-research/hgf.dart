@@ -261,7 +261,7 @@ class DeepPanel extends StatelessWidget {
             ],
             _Switch(
               "hgf.dart's corrections to pyhgf",
-              s.fixes.curvatureFloor || s.fixes.logSpaceVolatility,
+              s.fixes.logSpaceVolatility,
               (v) => _set(
                 d.copyWith(
                   settings: s.copyWith(
@@ -269,8 +269,7 @@ class DeepPanel extends StatelessWidget {
                   ),
                 ),
               ),
-              hint:
-                  'Off: exactly pyhgf (curvature floor, log-space volatility)',
+              hint: 'Off: exactly pyhgf (log-space volatility)',
             ),
           ],
         ),

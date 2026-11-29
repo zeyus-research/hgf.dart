@@ -138,7 +138,10 @@ void main() {
     });
 
     test('mean-field rebuilds the network', () {
-      final pg = Playground(presetId: 'continuous3', nTrials: 200)
+      // Relaxed and mean-field updates differ only through value coupling
+      // into a state node (pyhgf #484: volatility coupling is mean-field in
+      // both), which of the presets only ef_hgf has.
+      final pg = Playground(presetId: 'ef_hgf', nTrials: 200)
         ..setVolatilityUpdates(VolatilityUpdates.eHGF);
       final relaxed = pg.totalSurprise;
       pg.setMeanField(true);

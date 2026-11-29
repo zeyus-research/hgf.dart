@@ -154,11 +154,10 @@ final class DeepDartExport {
         'carryPrecision: ${s.carryPrecision}',
       if (s.updateInputLayer != d.updateInputLayer)
         'updateInputLayer: ${s.updateInputLayer}',
-      if (!s.fixes.curvatureFloor && !s.fixes.logSpaceVolatility)
+      if (s.fixes.isNone)
         'fixes: DeepFixes.none'
-      else if (s.fixes.curvatureFloor != d.fixes.curvatureFloor ||
-          s.fixes.logSpaceVolatility != d.fixes.logSpaceVolatility)
-        'fixes: const DeepFixes(curvatureFloor: ${s.fixes.curvatureFloor}, '
+      else if (s.fixes != d.fixes)
+        'fixes: const DeepFixes('
             'logSpaceVolatility: ${s.fixes.logSpaceVolatility})',
     ];
     final b = StringBuffer(
@@ -547,13 +546,13 @@ final class DeepPythonExport {
         'update_input_layer=${_bool(s.updateInputLayer)}',
     ];
     final b = StringBuffer();
-    if (s.fixes.curvatureFloor || s.fixes.logSpaceVolatility) {
+    if (s.fixes.logSpaceVolatility) {
       b.writeln(
         '    # hgf.dart runs this network with its corrections to pyhgf '
         '(DeepFixes:',
       );
       b.writeln(
-        '    # ${[if (s.fixes.curvatureFloor) 'curvature floor', if (s.fixes.logSpaceVolatility) 'log-space volatility'].join(', ')}), '
+        '    # log-space volatility), '
         'which pyhgf does not have: results can differ',
       );
       b.writeln('    # where they apply.');

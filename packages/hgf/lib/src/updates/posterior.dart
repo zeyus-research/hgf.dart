@@ -8,19 +8,21 @@ extension on Network {
   // Value-coupling building blocks
   // -------------------------------------------------------------------------
 
-  /// Relaxed gain g_a of value child [c] (see [_relaxedEffective] for π_eff).
+  /// Relaxed gain g_{a|b} of the edge from value parent [b] to value child
+  /// [c] (see [_relaxedEffective] for π_eff).
   ///
-  /// π_eff = π̄_a·π_y / (π̄_a + π_y),  g_a = π̄_a·π_a / (π̄_a + π_y),
-  /// π_y = π_a - π̂_a. Gaussian leaves take the fully observed limit
-  /// (π_eff = g_a = π̄_a); non-Gaussian children, and every child under
-  /// mean-field, use π̂_a for both.
+  /// π_eff = π̄_{a|b}·π_y / (π̄_{a|b} + π_y),
+  /// g_{a|b} = π̄_{a|b}·π_a / (π̄_{a|b} + π_y), π_y = π_a - π̂_a, with
+  /// π̄_{a|b} from [_edgeConditional]. Gaussian leaves take the fully
+  /// observed limit (π_eff = g_{a|b} = π̄_{a|b}); non-Gaussian children, and
+  /// every child under mean-field, use π̂_a for both.
   @pragma('vm:prefer-inline')
   @pragma('wasm:prefer-inline')
   @pragma('vm:unsafe:no-bounds-checks')
-  double _relaxedGain(int c, bool meanField) {
+  double _relaxedGain(int c, int b, bool meanField, double t) {
     final cep = _expectedPrecision[c];
     if (meanField || _kind[c] != _kindContinuous) return cep;
-    final cond = _conditionalExpectedPrecision[c];
+    final cond = _edgeConditional(c, b, t);
     if (_isLeaf[c] == 1) return cond;
     final cp = _precision[c];
     return cond * cp / (cond + (cp - cep));
@@ -29,13 +31,34 @@ extension on Network {
   @pragma('vm:prefer-inline')
   @pragma('wasm:prefer-inline')
   @pragma('vm:unsafe:no-bounds-checks')
-  double _relaxedEffective(int c, bool meanField) {
+  double _relaxedEffective(int c, int b, bool meanField, double t) {
     final cep = _expectedPrecision[c];
     if (meanField || _kind[c] != _kindContinuous) return cep;
-    final cond = _conditionalExpectedPrecision[c];
+    final cond = _edgeConditional(c, b, t);
     if (_isLeaf[c] == 1) return cond;
     final piY = _precision[c] - cep;
     return cond * piY / (cond + piY);
+  }
+
+  /// π̄_{a|b}: the predicted precision of continuous child [c] given its
+  /// value parent [b] alone, the other value parents integrated over their
+  /// predicted beliefs as the prediction step integrates them (pyhgf #483):
+  /// 1/π̄_{a|b} = 1/π̄_a + Σ_{m≠b} (t α_m g'(μ̂_m))² / π̂_m, with t = 1 for an
+  /// input node. π̄_a when [b] is the only value parent (up to rounding:
+  /// pyhgf always forms 1/(1/π̄_a + 0)).
+  @pragma('vm:unsafe:no-bounds-checks')
+  double _edgeConditional(int c, int b, double t) {
+    final timeScale = _isLeaf[c] == 1 ? 1.0 : t;
+    var other = 0.0;
+    for (var e = _vpStart[c], end = _vpStart[c + 1]; e < end; e++) {
+      final m = _vpIdx[e];
+      if (m == b) continue;
+      final cf = _couplingFn[m];
+      final slope = cf == 0 ? 1.0 : _couplingOf(cf, m).df(_expectedMean[m]);
+      final coeff = timeScale * _vpK[e] * slope;
+      other += coeff * coeff / _expectedPrecision[m];
+    }
+    return 1.0 / (1.0 / _conditionalExpectedPrecision[c] + other);
   }
 
   /// Precision increment from the value children of [i].
@@ -66,8 +89,8 @@ extension on Network {
         secondTerm = alpha * fn.d2f(parentMean) * _valuePredictionError[c];
       }
       wpe +=
-          (_relaxedEffective(c, meanField) * alpha * alpha * gPrimeSq -
-              _relaxedGain(c, meanField) * secondTerm) *
+          (_relaxedEffective(c, i, meanField, t) * alpha * alpha * gPrimeSq -
+              _relaxedGain(c, i, meanField, t) * secondTerm) *
           _observed[c];
     }
     return wpe;
@@ -96,7 +119,7 @@ extension on Network {
           : 1.0;
       final alpha = _vcK[e] * timeStepScale;
       wpe +=
-          (alpha * gPrime * _relaxedGain(c, meanField) / nodePrecision) *
+          (alpha * gPrime * _relaxedGain(c, i, meanField, t) / nodePrecision) *
           childVape;
     }
     return wpe;
@@ -164,21 +187,6 @@ extension on Network {
     return tv;
   }
 
-  /// Σ_p κ_p² / (2 π̂_p) over the volatility parents of [c]: the MGF terms of
-  /// the relaxed prediction's volatility, which the relaxed eHGF update
-  /// re-predicts with (pyhgf #480).
-  /// Read during the posterior sweep, when every `π̂_p` is still the
-  /// prediction.
-  @pragma('vm:unsafe:no-bounds-checks')
-  double _mgfTerms(int c) {
-    var sum = 0.0;
-    for (var e = _volpStart[c], end = _volpStart[c + 1]; e < end; e++) {
-      final kappa = _volpK[e];
-      sum += kappa * kappa / (2.0 * _expectedPrecision[_volpIdx[e]]);
-    }
-    return sum;
-  }
-
   /// T = 1/π̂ - 1/π̄ (floored at 0): the variance a node's value parents add
   /// to its prediction.
   @pragma('vm:prefer-inline')
@@ -237,8 +245,7 @@ extension on Network {
           wpe += _standardVolatilityIncrement(c, _volcK[e]);
           continue;
         }
-        var tonic = _effectiveTonicVolatility(i, c);
-        if (!meanField) tonic += _mgfTerms(c);
+        final tonic = _effectiveTonicVolatility(i, c);
         wpe += _ehgfVolatilityIncrement(c, _volcK[e], mean, tonic, t);
       }
     }

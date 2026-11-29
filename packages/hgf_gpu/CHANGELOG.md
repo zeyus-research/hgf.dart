@@ -1,5 +1,10 @@
 ## Unreleased
 
+- Deep kernels follow pyhgf #481 (first-order value posterior, no
+  curvature floor), #484 (no MGF term in the volatility level) and #483.
+  With feedforward uncertainty, a volatile child's parent forms the relaxed
+  factors per edge in a direct kernel instead of the GEMM, and so does
+  the input error message.
 - Release GPU pipeline after work has been submitted
 - Pipelines are released on dispose
 - CI: New runner for GPU (besides SwiftShader) for native

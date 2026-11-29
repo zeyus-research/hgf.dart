@@ -282,31 +282,18 @@ final class LayerConfig {
 /// default of every [DeepNetwork]; [DeepFixes.none] reproduces pyhgf bit for
 /// bit (the parity tests use it).
 final class DeepFixes {
-  const DeepFixes({
-    this.curvatureFloor = false,
-    this.logSpaceVolatility = false,
-  });
+  const DeepFixes({this.logSpaceVolatility = false});
 
   /// Every correction off: pyhgf's behaviour, NaN included.
   static const none = DeepFixes();
 
   /// Every correction on.
-  static const recommended = DeepFixes(
-    curvatureFloor: true,
-    logSpaceVolatility: true,
-  );
+  static const recommended = DeepFixes(logSpaceVolatility: true);
 
-  /// P18: the value-level posterior precision of a hidden node is
-  /// `π̂ + Σ w²·γ·g′² − g″·msg`. pyhgf clips it at π̂ from below, so when
-  /// the curvature term `−g″·msg` cancels the information the precision
-  /// falls back to the (possibly tiny) prior while the mean still moves by
-  /// `msg·g′/π`: steps of 10³–10¹⁵ that feed the volatility level and run
-  /// it away. With this fix the floor is `π̂ + Σ w²·γ·g′²` (negative
-  /// curvature is dropped, a Gauss–Newton step), so the step never exceeds
-  /// the one the information alone would make.
-  final bool curvatureFloor;
+  // P18's curvature floor was a fix here until pyhgf #481 dropped the
+  // second-order term of the value posterior upstream, a stronger form of it.
 
-  /// P18: evaluate the volatility terms where they overflow, without
+  /// P19: evaluate the volatility terms where they overflow, without
   /// changing their value elsewhere.
   ///
   /// * The eHGF and unbounded volatility posteriors read the known variance
@@ -325,19 +312,15 @@ final class DeepFixes {
   /// instead of turning NaN and poisoning the layers above it.
   final bool logSpaceVolatility;
 
-  bool get isNone => !curvatureFloor && !logSpaceVolatility;
+  bool get isNone => !logSpaceVolatility;
 
   @override
   bool operator ==(Object other) =>
-      other is DeepFixes &&
-      other.curvatureFloor == curvatureFloor &&
-      other.logSpaceVolatility == logSpaceVolatility;
+      other is DeepFixes && other.logSpaceVolatility == logSpaceVolatility;
 
   @override
-  int get hashCode => Object.hash(curvatureFloor, logSpaceVolatility);
+  int get hashCode => logSpaceVolatility.hashCode;
 
   @override
-  String toString() =>
-      'DeepFixes(curvatureFloor: $curvatureFloor, '
-      'logSpaceVolatility: $logSpaceVolatility)';
+  String toString() => 'DeepFixes(logSpaceVolatility: $logSpaceVolatility)';
 }

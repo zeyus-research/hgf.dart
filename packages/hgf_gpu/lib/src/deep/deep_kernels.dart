@@ -73,6 +73,11 @@ final class _LayerLayout {
   final template = <LayerField, int>{};
   int? coupled, perParent, effc, gain, u, h, predicted;
 
+  /// A child layer's posterior precision `π` and evidence `π_y = π − π̂`,
+  /// which the per-edge factors of its parent read (pyhgf #483), with
+  /// `effc` = `1/π̄` and `gain` = `δ` ([DeepKernels._integrates]).
+  int? pa, piy;
+
   /// The known variance of the value-level prediction (DeepFixes.logSpaceVolatility).
   int? known;
 
@@ -301,6 +306,12 @@ final class DeepKernels {
         s += n * bm;
         ll.effc = s;
         s += n * bm;
+        if (_integrates(i)) {
+          ll.pa = s;
+          s += n * bm;
+          ll.piy = s;
+          s += n * bm;
+        }
         if (weightBeliefs) {
           ll.soft = s;
           s += n * bm;
@@ -395,13 +406,6 @@ final class DeepKernels {
     CouplingFn.tanh => 'dtanhS($x)',
     CouplingFn.leakyRelu => 'select(0.01f, 1.0f, $x >= 0.0f)',
     CouplingFn.gelu => 'dgelu($x)',
-  };
-
-  String _d2g(CouplingFn fn, String x) => switch (fn) {
-    CouplingFn.linear || CouplingFn.relu || CouplingFn.leakyRelu => '0.0f',
-    CouplingFn.sigmoid => 'd2sigm($x)',
-    CouplingFn.tanh => 'd2tanhS($x)',
-    CouplingFn.gelu => 'd2gelu($x)',
   };
 
   CouplingFn _fn(int l) => layers[l].coupling as CouplingFn;
@@ -860,6 +864,57 @@ $body
       layers[l].hasVolatility &&
       !layers[l].isInputLayer;
 
+  /// Whether the posterior of layer [l]'s parent conditions each edge on
+  /// its own parent node, the other parents of each child integrated over
+  /// their predicted beliefs (pyhgf #483, `_integrates_other_parents`).
+  bool _integrates(int l) =>
+      settings.feedforwardUncertainty &&
+      settings.predictPrecision &&
+      !settings.meanFieldUpdates &&
+      layers[l].kind == LayerKind.volatile;
+
+  /// WGSL declaring `acc0 = Σ_j W[j][r]·g_{j|r}·δ_j` and
+  /// `acc1 = Σ_j W[j][r]²·π^eff_{j|r}` for node `r` of layer [l] and the
+  /// sample in scope (`s`), from the factors of `relaxed_edge_factors`:
+  /// 1/π̄_{j|r} = 1/π̄_j + Σ_{m≠r} W[j][m]²·g'(μ̂_m)²/π̂_m, read from the
+  /// parent's `perParent`. [at] maps a node index to its state offset.
+  /// Each sum over m is formed directly (no subtraction from the row total,
+  /// which would cancel when one parent dominates).
+  String edgeSums(int l, String Function(String node) at) {
+    final cl = _l[l - 1];
+    final cols = layers[l].weights!.cols;
+    final w = _l[l].weights!;
+    final np = layers[l].size, nc = layers[l - 1].size;
+    final clamped = layers[l - 1].isInputLayer;
+    final b = StringBuffer()
+      ..writeln('  var acc0 = 0.0f; var acc1 = 0.0f;')
+      ..writeln('  for (var j = 0u; j < ${nc}u; j++) {')
+      ..writeln('    var loo = 0.0f;')
+      ..writeln('    for (var m = 0u; m < ${np}u; m++) {')
+      ..writeln('      if (m == r) { continue; }')
+      ..writeln('      let wm = ${_p(w, 'j * ${cols}u + m')};')
+      ..writeln('      loo += wm * wm * ${_at(_l[l].perParent!, at('m'))};')
+      ..writeln('    }')
+      ..writeln('    let cond = 1.0f / (${_at(cl.effc!, at('j'))} + loo);')
+      ..writeln('    let w = ${_p(w, 'j * ${cols}u + r')};')
+      ..writeln('    let vpe = ${_at(cl.gain!, at('j'))};');
+    if (clamped) {
+      b
+        ..writeln('    acc1 += w * w * cond;')
+        ..writeln('    acc0 += w * cond * vpe;');
+    } else {
+      b
+        ..writeln('    let piY = ${_at(cl.piy!, at('j'))};')
+        ..writeln('    let den = cond + piY;')
+        ..writeln('    acc1 += w * w * (cond * piY / den);')
+        ..writeln(
+          '    acc0 += w * (cond * ${_at(cl.pa!, at('j'))} / den) * vpe;',
+        );
+    }
+    b.writeln('  }');
+    return b.toString();
+  }
+
   /// Whether layer [l]'s prediction adds the feedforward uncertainty
   /// `Σ W²·g'²/π̂` of its parents (the second accumulator `acc1`).
   bool _feedforward(int l) =>
@@ -958,10 +1013,8 @@ $body
           ..writeln('  ${S(LayerField.expectedMeanVol)} = mv;')
           ..writeln('  ${S(LayerField.expectedPrecisionVol)} = ev;')
           ..writeln('  ${S(LayerField.effectivePrecisionVol)} = pvv * ev;')
+          // At its expected mean (pyhgf #484).
           ..writeln('  var total = mv;');
-        if (!settings.meanFieldUpdates) {
-          e.writeln('  total = total + 1.0f / (2.0f * ev);');
-        }
         if (ll.tonic != null) {
           e.writeln('  total = total + ${_p(ll.tonic!, 'i')};');
         }
@@ -1044,8 +1097,19 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     final cols = pl.weights!.cols;
     final w = _l[l].weights!;
     final nc = layers[l - 1].size;
+    final name =
+        'posterior layer $l${l == nLayers - 1 ? ' (precision only)' : ''}';
+    if (_integrates(l - 1)) {
+      return _elementwise(
+        name,
+        pl.size,
+        '  let r = i; let c = s;\n'
+        '${edgeSums(l, (j) => '$j * $_bm + s')}'
+        '  {\n${_posteriorEpilogue(l)}  }',
+      );
+    }
     return _gemm(
-      'posterior layer $l${l == nLayers - 1 ? ' (precision only)' : ''}',
+      name,
       m: '${pl.size}u',
       mMax: pl.size,
       n: 'U.b',
@@ -1074,13 +1138,12 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       ..writeln('  let msg = acc0; let pc1 = acc1;')
       ..writeln('  let x = ${_s(l, LayerField.expectedMean, 'k')};')
       ..writeln('  let g1 = ${_dg(fn, 'x')};')
-      ..writeln('  let g2 = ${_d2g(fn, 'x')};')
       ..writeln('  let epx = ${_s(l, LayerField.expectedPrecision, 'k')};')
-      ..writeln('  let info = pc1 * (g1 * g1);')
-      ..writeln('  let raw = epx + info + (-g2 * msg);');
+      // First-order in the coupling function (pyhgf #481, P18).
+      ..writeln('  let raw = epx + pc1 * (g1 * g1);');
     if (precisionOnly) {
       // `_top_precision_only`: the mean stays on the predictors, so there
-      // is no residual (and no curvature floor: the mean never moves).
+      // is no residual.
       e
         ..writeln(
           '  ${_s(l, LayerField.precision, 'k')} = '
@@ -1091,9 +1154,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     e
       ..writeln(
-        // DeepFixes.curvatureFloor: floor at π̂ + information, not π̂.
-        '  let prec = minN(maxN(raw, '
-        '${settings.fixes.curvatureFloor ? 'epx + info' : 'epx'}), '
+        '  let prec = minN(maxN(raw, epx), '
         '${_f(settings.maxPosteriorPrecision)});',
       )
       ..writeln('  ${_s(l, LayerField.precision, 'k')} = prec;')
@@ -1147,7 +1208,15 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     final ll = _l[l];
     final meanField = settings.meanFieldUpdates;
     e.writeln('  let cep = ${S(LayerField.conditionalExpectedPrecision)};');
-    if (meanField) {
+    if (_integrates(l)) {
+      // The parent forms the factors per edge (`edgeSums`).
+      e
+        ..writeln('  let piY = $precision - ep;')
+        ..writeln('  let effc = 1.0f / cep;')
+        ..writeln('  let gain = 1.0f;')
+        ..writeln('  ${_at(ll.pa!, 'k')} = $precision;')
+        ..writeln('  ${_at(ll.piy!, 'k')} = piY;');
+    } else if (meanField) {
       e
         ..writeln('  let effc = ep;')
         ..writeln('  let gain = ep;');
@@ -1211,10 +1280,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     e
       ..writeln('  let omega = $omega;')
-      ..writeln('  var logVol = omega + evm;');
-    if (!settings.meanFieldUpdates) {
-      e.writeln('  logVol = logVol + 1.0f / (2.0f * evp);');
-    }
+      ..writeln('  let logVol = omega + evm;');
     e.writeln('  let cepv = ${S(LayerField.conditionalExpectedPrecision)};');
     if (ll.known != null) {
       // The stored known variance, not 1/π̄ − Ω (which cancels).
@@ -1320,6 +1386,16 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     final cols = layers[l].weights!.cols;
     final nc = layers[l - 1].size;
     final w = _l[l].weights!;
+    if (_integrates(l - 1)) {
+      return _elementwise(
+        'input errors',
+        topSize,
+        '  let r = i; let c = s;\n'
+            '${edgeSums(l, (j) => '$j * $_bm + s')}'
+            '  let x = ${_s(l, LayerField.expectedMean, 'k')};\n'
+            '  OUT[(U.start + c) * ${topSize}u + r] = acc0 * ${_dg(_fn(l), 'x')};',
+      );
+    }
     return _gemm(
       'input errors',
       m: '${topSize}u',

@@ -1292,13 +1292,9 @@ final class _Pass {
     final volParents = net.volatilityParentsOf(i);
     for (final p in volParents) {
       final kappa = kap(p, i);
+      // At their predicted means (pyhgf #484). An input's volatility parents
+      // are noise parents.
       volTerms.add(kappa * r(p, NodeField.expectedMean));
-      // An input's volatility parents are noise parents, without MGF terms.
-      if (!meanField && !input) {
-        volTerms.add(
-          (kappa * kappa) / (Lit('2.0f') * r(p, NodeField.expectedPrecision)),
-        );
-      }
     }
     final drift = let('drift', sum(driftTerms));
     final lambda = let('lambda', r(i, NodeField.autoconnectionStrength));
@@ -1452,22 +1448,47 @@ final class _Pass {
 
   // ---- posterior building blocks ----
 
-  Ex relaxedGain(int ch, {required bool meanField}) {
+  /// The relaxed gain g_{a|b} of the edge from value parent [b] to value
+  /// child [ch] (`Network._relaxedGain`).
+  Ex relaxedGain(int ch, int b, {required bool meanField}) {
     final cep = r(ch, NodeField.expectedPrecision);
     if (meanField || kind(ch) != NodeKind.continuousState) return cep;
-    final cond = r(ch, NodeField.conditionalExpectedPrecision);
+    final cond = edgeConditional(ch, b);
     if (isLeaf(ch)) return cond;
     final cp = r(ch, NodeField.precision);
     return cond * cp / (cond + (cp - cep));
   }
 
-  Ex relaxedEffective(int ch, {required bool meanField}) {
+  Ex relaxedEffective(int ch, int b, {required bool meanField}) {
     final cep = r(ch, NodeField.expectedPrecision);
     if (meanField || kind(ch) != NodeKind.continuousState) return cep;
-    final cond = r(ch, NodeField.conditionalExpectedPrecision);
+    final cond = edgeConditional(ch, b);
     if (isLeaf(ch)) return cond;
     final cp = r(ch, NodeField.precision);
     return cond * (cp - cep) / (cond + (cp - cep));
+  }
+
+  /// π̄_{a|b}: the predicted precision of continuous child [ch] given value
+  /// parent [b] alone, its other value parents integrated over their
+  /// predicted beliefs (pyhgf #483, `Network._edgeConditional`):
+  /// 1/π̄_{a|b} = 1/π̄_a + Σ_{m≠b} (t α_m g'(μ̂_m))² / π̂_m, t = 1 for an
+  /// input. A constant-state parent (π̂ = ∞) adds nothing; π̄_a itself when
+  /// there is no other parent.
+  Ex edgeConditional(int ch, int b) {
+    final cond = r(ch, NodeField.conditionalExpectedPrecision);
+    final input = isLeaf(ch);
+    final terms = <Ex>[];
+    for (final m in net.valueParentsOf(ch)) {
+      if (m == b || kind(m) == NodeKind.constantState) continue;
+      final alpha = input ? a(m, ch) : dt * a(m, ch);
+      final co = let(
+        tmp('co'),
+        alpha * dg(couplingFn(m), r(m, NodeField.expectedMean)),
+      );
+      terms.add(co * co / r(m, NodeField.expectedPrecision));
+    }
+    if (terms.isEmpty) return cond;
+    return let(tmp('cb'), one / (one / cond + sum(terms)));
   }
 
   /// The coupling of value child [ch] to [i] as the child's prediction
@@ -1486,17 +1507,17 @@ final class _Pass {
     return sum([
       for (final ch in children)
         if (fn == CouplingFn.linear)
-          relaxedEffective(ch, meanField: meanField) *
+          relaxedEffective(ch, i, meanField: meanField) *
               _vcAlpha(i, ch) *
               _vcAlpha(i, ch) *
               r(ch, NodeField.observed)
         else
-          (relaxedEffective(ch, meanField: meanField) *
+          (relaxedEffective(ch, i, meanField: meanField) *
                       _vcAlpha(i, ch) *
                       _vcAlpha(i, ch) *
                       dg(fn, r(i, NodeField.mean)) *
                       dg(fn, r(i, NodeField.mean)) -
-                  relaxedGain(ch, meanField: meanField) *
+                  relaxedGain(ch, i, meanField: meanField) *
                       _vcAlpha(i, ch) *
                       d2g(fn, r(i, NodeField.mean)) *
                       r(ch, NodeField.valuePredictionError)) *
@@ -1520,7 +1541,7 @@ final class _Pass {
   Ex valueMeanGain(int i, int ch, Ex prec, {required bool meanField}) =>
       _vcAlpha(i, ch) *
       dg(couplingFn(i), r(i, NodeField.mean)) *
-      relaxedGain(ch, meanField: meanField) /
+      relaxedGain(ch, i, meanField: meanField) /
       prec;
 
   /// The gain of [i], which sets an ef-state node's ν or a categorical
@@ -1580,13 +1601,6 @@ final class _Pass {
       if (p != i) kap(p, ch) * r(p, NodeField.expectedMean),
   ]);
 
-  Ex mgfTerms(int ch) => sum([
-    for (final p in net.volatilityParentsOf(ch))
-      kap(p, ch) *
-          kap(p, ch) /
-          (Lit('2.0f') * r(p, NodeField.expectedPrecision)),
-  ]);
-
   Ex valueCouplingVariance(int ch) => max(
     one / r(ch, NodeField.expectedPrecision) -
         one / r(ch, NodeField.conditionalExpectedPrecision),
@@ -1641,21 +1655,13 @@ final class _Pass {
     if (c.gainNodes.contains(i)) _gain(i, epi, meanField: meanField);
     w(i, NodeField.mean, r(i, NodeField.expectedMean) + vm + volm);
     final hasObs = letCond('hasObs', anyObserved(i));
-    final mgf = !meanField;
     final children = net.volatilityChildrenOf(i);
     final incs = <Ex>[
       for (var q = 0; q < children.length; q++)
         if (isNoiseChild(children[q]))
           standardIncrement(i, children[q])
         else
-          ehgfIncrement(
-            i,
-            children[q],
-            q,
-            mgf
-                ? effectiveTonic(i, children[q]) + mgfTerms(children[q])
-                : effectiveTonic(i, children[q]),
-          ),
+          ehgfIncrement(i, children[q], q, effectiveTonic(i, children[q])),
     ];
     final wpe = let(
       'wpe',

@@ -1816,6 +1816,42 @@ IR (GPU kernels, CPU reverse mode, exact Hessians).
   reverse); `noise_parent_time_steps` is f32-sensitive (a total that
   cancels to ~−1, where pyhgf's own float32 is 3.6e-5 off).
 
+#### pyhgf #481–#486: P18 upstream, no MGF, per-edge relaxed factors (2026-11-29): done
+
+Fixtures regenerated at `cd7e176d` (hgf 84, hgf_deep 74). Ported to
+`Network`, `BatchNetwork` and its tangents, the trial IR (GPU and CPU
+fitting), hgf_deep and hgf_gpu's deep kernels:
+
+- **#481 (P18):** deep volatile layers drop the `−g″·msg` term of the value
+  posterior, whatever its sign. `DeepFixes.curvatureFloor` and the
+  `_CurvatureFloor` JAX patch are gone, and the `floor_*` fixtures are now
+  plain `p18_*` ones. A `curvature_floor` key is ignored on read (networks,
+  documents). `fixes_test` now expects `DeepFixes.none` to stay finite.
+- **#484:** volatility parents enter at their predicted means under relaxed
+  updates too. This removes the MGF terms that #480 added to the
+  prediction and the eHGF re-prediction (nodal, volatile layers,
+  continuous layers). The P1 repro stays NaN-free.
+- **#483:** the relaxed factors condition each value-coupling edge on its
+  own parent: 1/π̄_{a|b} = 1/π̄_a + Σ_{m≠b} (t α_m g'(μ̂_m))²/π̂_m.
+  - Nodal: `_edgeConditional`, with tangents chained through it
+    (`_tEdgeConditionalChain`). New `shared_child_*` fixtures cover an
+    interior child with a tanh and a linear value parent; before them,
+    every multi-parent fixture had a leaf child.
+  - Vectorised: `leave_one_out_sum`, for volatile children with feedforward
+    uncertainty and predicted precisions, and for every continuous layer.
+  - GPU deep: those cases leave the GEMM for a direct kernel per
+    (parent node, sample), which sums the other parents' `perParent`
+    explicitly rather than subtracting from the row total.
+- **#486:** the default `coupling_moments="taylor"` matches to rounding
+  (analytic tanh/sigmoid derivatives in place of autodiff). **Open:** the
+  opt-in `"exact"` moments (statistical linearisation: closed form for
+  identity/ReLU/leaky ReLU, 20-point Gauss–Hermite otherwise) in
+  `Network`, `DeepNetwork`, learning and `predict(time_step)`.
+- GPU parity: `binary_3level_missing`, `binary_3level_unbounded` and
+  `binary_bias` run closer to P17's runaway without the MGF terms. The GPU
+  is 3.5e-5 to 7.5e-5 off, JAX f32 4e-4 to 2e-2, so they join
+  `sensitive` at 2e-4.
+
 #### pyhgf #480 (P1 fixed upstream), and hgf_deep's learning options on the GPU (2026-11-18): done
 
 - **P1 upstream (#480, `4db3b093`):** the relaxed eHGF re-predicts with the
@@ -3709,8 +3745,10 @@ fixes and runnable repros are in [upstream/README.md](upstream/README.md)
   - [ ] [P17](upstream/README.md#p17) the unbounded volatility update (the
         default) runs away on 3-level binary HGFs: μ₂ only ratchets up until
         μ₁ explodes (JAX and rshgf; found with the playground, 2026-11-06).
-  - [ ] [P18](upstream/README.md#p18) `DeepNetwork`'s volatility levels run
+  - [x] [P18](upstream/README.md#p18) `DeepNetwork`'s volatility levels run
         away (all three updates, frozen weights too), then NaN (2026-11-09).
+        Fixed upstream in #481 (dropped the second-order term outright);
+        `DeepFixes.curvatureFloor` removed (2026-11-29).
   - [ ] [P20](upstream/README.md#p20) dp-state defines no surprise, so dp
         networks can't be fitted (suggestion: the CRP predictive with the
         base measure for new clusters; 2026-11-10).

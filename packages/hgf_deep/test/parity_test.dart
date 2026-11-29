@@ -53,14 +53,10 @@ void main() {
     for (final file in files) {
       final fixture =
           jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
-      final base = fixesOf(fixture['settings'] as Map<String, Object?>);
       test('${fixture['name']}', () {
         final failures = checkDeepFixture(
           fixture,
-          fixes: DeepFixes(
-            curvatureFloor: base.curvatureFloor,
-            logSpaceVolatility: true,
-          ),
+          fixes: DeepFixes.recommended,
           finiteOnly: true,
           rel: 1e-7,
         );

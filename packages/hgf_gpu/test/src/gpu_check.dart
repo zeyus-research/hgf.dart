@@ -33,9 +33,12 @@ const tolerance = 1e-5;
 ///   total that cancels to ~−1 (`noise_parent_time_steps`, element 1:
 ///   pyhgf f32 is 3.6e-5 off, the GPU 1.1e-5).
 ///
-/// The binary fixtures near a runaway, where JAX f32 is 5e-4 to 9e-3 off,
-/// match to ~3e-6: the kernel carries `1 − μ̂` of binary nodes as `π̂ / μ̂`
-/// instead of subtracting, which cancels catastrophically near 1.
+/// The binary fixtures near a runaway (P17): the kernel carries `1 − μ̂` of
+/// binary nodes as `π̂ / μ̂` instead of subtracting, which cancels
+/// catastrophically near 1. Since pyhgf #484 (no MGF terms in the relaxed
+/// prediction) three of them run closer to it: JAX f32 is 4e-4
+/// (`binary_3level_unbounded`, `binary_bias`) and 2e-2
+/// (`binary_3level_missing`) off, the GPU 3.5e-5 to 7.5e-5.
 const outOfRange = {
   'constant_bias_eHGF',
   'continuous_2level_unbounded_overflow',
@@ -43,6 +46,9 @@ const outOfRange = {
 const sensitive = {
   'continuous_2level_eHGF': 0.1,
   'noise_parent_time_steps': 5e-5,
+  'binary_3level_missing': 2e-4,
+  'binary_3level_unbounded': 2e-4,
+  'binary_bias': 2e-4,
 };
 
 /// Element [e]'s value of [field] of continuous node [i] (as the engine's

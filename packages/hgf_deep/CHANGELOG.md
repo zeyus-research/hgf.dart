@@ -1,3 +1,20 @@
+## Unreleased
+
+- Parity with pyhgf `cd7e176d` (fixtures regenerated):
+  - #481 (P18, reported from here): the value posterior of volatile layers
+    is first-order in the coupling function, with no `−g″·msg` term.
+    `DeepFixes.curvatureFloor` is removed: upstream now does what it did,
+    and more. A `curvature_floor` key in saved networks or documents is
+    ignored. The `floor_*` fixtures are now plain `p18_*` ones.
+  - #484: no MGF term `1/(2π̂_vol)` (volatile layers) or `κ²/(2π̂)`
+    (continuous layers) in the predicted volatility or in the eHGF and
+    unbounded reconstructions.
+  - #483: per-edge relaxed factors. A parent's posterior and the input
+    error message integrate each child's other parents over their predicted
+    beliefs. This applies to volatile children with feedforward uncertainty
+    and predicted precisions, and to every continuous layer.
+  - #486's opt-in `coupling_moments="exact"` is not ported yet.
+
 ## 0.1.0
 
 - `checkLearningRequest` (and `sweepsReachTop`) are public, so hgf_gpu

@@ -374,9 +374,8 @@ final class DocDeepSettings {
       updateInputLayer: j['update_input_layer'] as bool? ?? d.updateInputLayer,
       fixes: fixes == null
           ? d.fixes
+          // `curvature_floor` (before pyhgf #481) is upstream now: ignored.
           : DeepFixes(
-              curvatureFloor:
-                  fixes['curvature_floor'] as bool? ?? d.fixes.curvatureFloor,
               logSpaceVolatility:
                   fixes['log_space_volatility'] as bool? ??
                   d.fixes.logSpaceVolatility,
@@ -445,12 +444,8 @@ final class DocDeepSettings {
       if (carryPrecision != d.carryPrecision) 'carry_precision': carryPrecision,
       if (updateInputLayer != d.updateInputLayer)
         'update_input_layer': updateInputLayer,
-      if (fixes.curvatureFloor != d.fixes.curvatureFloor ||
-          fixes.logSpaceVolatility != d.fixes.logSpaceVolatility)
-        'fixes': {
-          'curvature_floor': fixes.curvatureFloor,
-          'log_space_volatility': fixes.logSpaceVolatility,
-        },
+      if (fixes != d.fixes)
+        'fixes': {'log_space_volatility': fixes.logSpaceVolatility},
     };
   }
 }

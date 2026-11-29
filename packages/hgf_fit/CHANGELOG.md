@@ -1,5 +1,10 @@
 ## Unreleased
 
+- The trial IR (GPU and CPU kernels) follows pyhgf #484 (no MGF terms in
+  the relaxed prediction or the eHGF re-prediction) and #483 (per-edge
+  relaxed factors π̄_{a|b} for children with several value parents).
+- Deep documents and the generated code drop `DeepFixes.curvatureFloor`
+  (pyhgf #481); a `curvature_floor` key is ignored.
 - Choice kernels
 - Response models carry state from trial to trial. On the GPU, traces are
   carried similar to the network state, meaning that gradients work without

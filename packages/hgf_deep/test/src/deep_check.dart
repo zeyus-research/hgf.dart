@@ -59,7 +59,6 @@ String? firstMismatch(
 DeepFixes fixesOf(Map<String, Object?> settings) {
   final f = settings['fixes'] as Map<String, Object?>? ?? const {};
   return DeepFixes(
-    curvatureFloor: f['curvature_floor'] as bool? ?? false,
     logSpaceVolatility: f['log_space_volatility'] as bool? ?? false,
   );
 }

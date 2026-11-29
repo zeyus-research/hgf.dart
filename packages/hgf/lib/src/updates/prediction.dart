@@ -8,7 +8,8 @@ extension on Network {
   /// * μ̂ = λ·μ + Δt·(ρ + Σ_b α_b g(μ̂_b)), without the Δt for an input
   /// * π̄ = 1 / (λ²/π + Ω)            (conditional; no parent uncertainty)
   /// * π̂ = 1 / (1/π̄ + Σ_b (Δt α_b g'(μ̂_b))² / π̂_b)   (marginal)
-  /// * Ω = Δt·exp(ω + Σ_j κ_j μ̂_j + Σ_j κ_j² / (2 π̂_j))
+  /// * Ω = Δt·exp(ω + Σ_j κ_j μ̂_j): volatility parents enter at their
+  ///   predicted means (pyhgf #484 dropped #480's MGF terms κ_j² / (2 π̂_j))
   ///
   /// An input node (a leaf) takes the precision of its observation noise
   /// instead ([_storeInputPrediction]).
@@ -53,10 +54,7 @@ extension on Network {
 
     var totalVolatility = _tonicVolatility[i];
     for (var e = _volpStart[i], end = _volpStart[i + 1]; e < end; e++) {
-      final p = _volpIdx[e];
-      final kappa = _volpK[e];
-      totalVolatility += kappa * _expectedMean[p];
-      totalVolatility += (kappa * kappa) / (2.0 * _expectedPrecision[p]);
+      totalVolatility += _volpK[e] * _expectedMean[_volpIdx[e]];
     }
 
     final pvRaw = t * fastExp(totalVolatility);
@@ -74,7 +72,7 @@ extension on Network {
     _conditionalExpectedPrecision[i] = conditional;
   }
 
-  /// Mean-field prediction of a continuous node (no Taylor / MGF terms).
+  /// Mean-field prediction of a continuous node (no Taylor term).
   @pragma('vm:unsafe:no-bounds-checks')
   void _predictionContinuousMeanField(int i, double t) {
     final mean = _mean[i];

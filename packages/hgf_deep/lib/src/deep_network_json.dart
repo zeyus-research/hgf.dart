@@ -67,10 +67,7 @@ Map<String, Object?> _deepNetworkToJson(DeepNetwork net) {
       'carry_precision': s.carryPrecision,
       'mean_field_updates': s.meanFieldUpdates,
       'update_input_layer': s.updateInputLayer,
-      'fixes': {
-        'curvature_floor': s.fixes.curvatureFloor,
-        'log_space_volatility': s.fixes.logSpaceVolatility,
-      },
+      'fixes': {'log_space_volatility': s.fixes.logSpaceVolatility},
     },
     'layers': [
       for (var l = 0; l < net._configs.length; l++)
@@ -149,10 +146,9 @@ DeepNetwork _deepNetworkFromJson(
     meanFieldUpdates: s['mean_field_updates'] as bool,
     carryPrecision: s['carry_precision'] as bool,
     updateInputLayer: s['update_input_layer'] as bool? ?? false,
-    fixes: DeepFixes(
-      curvatureFloor: fixes['curvature_floor'] as bool,
-      logSpaceVolatility: fixes['log_space_volatility'] as bool,
-    ),
+    // Files written before pyhgf #481 also carry `curvature_floor`, now
+    // upstream behaviour: it is ignored.
+    fixes: DeepFixes(logSpaceVolatility: fixes['log_space_volatility'] as bool),
   );
   final layers = (json['layers'] as List<Object?>).cast<Map<String, Object?>>();
   for (final l in layers) {

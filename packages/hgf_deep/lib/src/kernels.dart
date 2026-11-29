@@ -177,6 +177,8 @@ const _sEvidence = 11;
 const _sEvidenceUp = 12;
 const _sImportance = 13;
 const _sSquaredH = 14;
+const _sEdgeVar = 15;
+const _sLeaveOneOut = 16;
 
 /// `g(μ)` of [parent] rows, with a trailing bias row of ones when
 /// [hasConstant]: `(nParent[+1]) × width`.
@@ -516,7 +518,6 @@ Float64List _predictVolatilityLevel(
   final n = c.nodes;
   final b = c.width;
   final predict = settings.predictPrecision;
-  final meanField = settings.meanFieldUpdates;
   final tonic = cl.tonicVolatility;
   final predVol = ws.take(_sPredVol, n);
   if (predict) {
@@ -536,8 +537,8 @@ Float64List _predictVolatilityLevel(
           emv[k] = m;
           epv[k] = e;
           effv[k] = pvv * e;
+          // The volatility level enters at its expected mean (pyhgf #484).
           var total = m;
-          if (!meanField) total = total + 1.0 / (2.0 * e);
           if (ti != null) total = total + ti;
           predVol[k] = _guard(t * math.exp(total));
         }
@@ -801,7 +802,6 @@ void _volatilityEhgf(
   final n = s.nodes;
   final b = s.width;
   final tonic = layer.tonicVolatility;
-  final meanField = settings.meanFieldUpdates;
   final ffu = settings.feedforwardUncertainty;
   final maxPp = settings.maxPosteriorPrecision;
   final eff = s.effectivePrecision;
@@ -819,8 +819,7 @@ void _volatilityEhgf(
       final k = i * b + j;
       final e = epv[k];
       final postMean = emv[k] + eff[k] * dpe[k] / (2.0 * e);
-      var logVol = omega + emv[k];
-      if (!meanField) logVol = logVol + 1.0 / (2.0 * e);
+      final logVol = omega + emv[k];
       var previous = stored
           ? s.knownVariance![k]
           : _floor(
@@ -872,7 +871,6 @@ void _volatilityUnbounded(
   final n = s.nodes;
   final b = s.width;
   final tonic = layer.tonicVolatility;
-  final meanField = settings.meanFieldUpdates;
   final ffu = settings.feedforwardUncertainty;
   final maxPp = settings.maxPosteriorPrecision;
   final epv = s.expectedPrecisionVol!;
@@ -887,8 +885,7 @@ void _volatilityUnbounded(
       final k = i * b + j;
       final em = emv[k];
       final e = epv[k];
-      var logVol = omega + em;
-      if (!meanField) logVol = logVol + 1.0 / (2.0 * e);
+      final logVol = omega + em;
       var previous = stored
           ? s.knownVariance![k]
           : _floor(
@@ -1004,10 +1001,97 @@ void _fusedPosteriorMessages(
   }
 }
 
+/// `_integrates_other_parents`: whether a parent's update conditions each
+/// value-coupling edge on its own parent, the other parents of the child
+/// integrated over their predicted beliefs (pyhgf #483). It does when the
+/// prediction step integrates them too (feedforward uncertainty with
+/// predicted precisions), for a volatile child; binary and categorical
+/// children keep their canonical factors.
+bool _integratesOtherParents(Layer child, DeepSettings settings) =>
+    settings.feedforwardUncertainty &&
+    settings.predictPrecision &&
+    !settings.meanFieldUpdates &&
+    child.kind == LayerKind.volatile;
+
+/// `_value_messages` with `integrate_other_parents`: per parent node,
+/// `pc1[m] = Σ_a W(a, m)²·π^eff_{a|m}` and `msg[m] = Σ_a W(a, m)·g_{a|m}·δ_a`
+/// with the factors of `relaxed_edge_factors`. 1/π̄_{a|m} = 1/π̄_a plus the
+/// variance `(W(a, m')·g'(μ̂_m'))² / π̂_m'` of the other parents m′ of a,
+/// summed from prefix and suffix sums as pyhgf's `leave_one_out_sum` does.
+void _edgeMessages(
+  Float64List pc1,
+  Float64List msg,
+  Matrix w,
+  LayerState parent,
+  Layer parentLayer,
+  LayerState child,
+  bool clamped,
+  Workspace ws,
+) {
+  final nc = child.nodes;
+  final np = parent.nodes;
+  final b = parent.width;
+  final stride = w.cols;
+  final g = parentLayer.coupling;
+  final slope = ws.take(_sEff, np);
+  for (var k = 0; k < np * b; k++) {
+    slope[k] = g.df(parent.expectedMean[k]);
+  }
+  final ev = ws.atLeast(_sEdgeVar, np);
+  final loo = ws.atLeast(_sLeaveOneOut, np);
+  pc1.fillRange(0, np * b, 0.0);
+  msg.fillRange(0, np * b, 0.0);
+  for (var s = 0; s < b; s++) {
+    for (var a = 0; a < nc; a++) {
+      final row = a * stride;
+      final ka = a * b + s;
+      for (var m = 0; m < np; m++) {
+        final c = w.data[row + m] * slope[m * b + s];
+        ev[m] = c * c / parent.expectedPrecision[m * b + s];
+      }
+      var pre = 0.0;
+      for (var m = 0; m < np; m++) {
+        loo[m] = pre;
+        pre = pre + ev[m];
+      }
+      var suf = 0.0;
+      for (var m = np - 1; m >= 0; m--) {
+        loo[m] = loo[m] + suf;
+        suf = suf + ev[m];
+      }
+      final invCond = 1.0 / child.conditionalExpectedPrecision[ka];
+      final pa = child.precision[ka];
+      final piY = pa - child.expectedPrecision[ka];
+      final delta = child.valuePredictionError[ka];
+      for (var m = 0; m < np; m++) {
+        final cond = 1.0 / (invCond + loo[m]);
+        final double eff, gain;
+        if (clamped) {
+          eff = cond;
+          gain = cond;
+        } else {
+          final den = cond + piY;
+          eff = cond * piY / den;
+          gain = cond * pa / den;
+        }
+        final wam = w.data[row + m];
+        final km = m * b + s;
+        pc1[km] = pc1[km] + wam * wam * eff;
+        msg[km] = msg[km] + wam * gain * delta;
+      }
+    }
+  }
+}
+
 /// `vectorised_layer_posterior_update`: the value-level posterior of
 /// [parent] from [child]'s prediction errors. With [precisionOnly] (the top
 /// layer under [DeepSettings.updateInputLayer]) only the precision moves,
 /// clipped at the prediction, and the value prediction error is zero.
+///
+/// The update is first-order in the coupling function: pyhgf #481 left out
+/// the second-order term `−g″·msg` of the generalised HGF for deep
+/// networks (it took either sign and could cancel the information, which
+/// let the volatility levels run away: P18).
 void posteriorUpdate(
   LayerState parent,
   Layer parentLayer,
@@ -1024,49 +1108,57 @@ void posteriorUpdate(
   final b = parent.width;
   final meanField = settings.meanFieldUpdates;
 
-  // Child-side factors.
-  final effc = ws.take(_sEff, nc);
-  final gd = ws.take(_sGain, nc);
-  for (var k = 0; k < nc * b; k++) {
-    if (meanField) {
-      effc[k] = child.expectedPrecision[k];
-    } else {
-      final piY = child.precision[k] - child.expectedPrecision[k];
-      final cep = child.conditionalExpectedPrecision[k];
-      effc[k] = childLayer.isInputLayer ? cep : cep * piY / (cep + piY);
-    }
-  }
-  _gainTimesError(child, gd, meanField);
-
-  // Contractions over the children (bias column left out).
   final pc1 = ws.take(_sPc1, np);
   final msg = ws.take(_sMsg, np);
-  if (b == 1) {
-    _fusedPosteriorMessages(pc1, msg, w.data, nc, np, stride, effc, gd);
+  if (_integratesOtherParents(childLayer, settings)) {
+    _edgeMessages(
+      pc1,
+      msg,
+      w,
+      parent,
+      parentLayer,
+      child,
+      childLayer.isInputLayer,
+      ws,
+    );
   } else {
-    _gemmT(pc1, _squared(ws, w), nc, np, stride, effc, b);
-    _gemmT(msg, w.data, nc, np, stride, gd, b);
+    // Child-side factors.
+    final effc = ws.take(_sEff, nc);
+    final gd = ws.take(_sGain, nc);
+    for (var k = 0; k < nc * b; k++) {
+      if (meanField) {
+        effc[k] = child.expectedPrecision[k];
+      } else {
+        final piY = child.precision[k] - child.expectedPrecision[k];
+        final cep = child.conditionalExpectedPrecision[k];
+        effc[k] = childLayer.isInputLayer ? cep : cep * piY / (cep + piY);
+      }
+    }
+    _gainTimesError(child, gd, meanField);
+
+    // Contractions over the children (bias column left out).
+    if (b == 1) {
+      _fusedPosteriorMessages(pc1, msg, w.data, nc, np, stride, effc, gd);
+    } else {
+      _gemmT(pc1, _squared(ws, w), nc, np, stride, effc, b);
+      _gemmT(msg, w.data, nc, np, stride, gd, b);
+    }
   }
 
   final g = parentLayer.coupling;
   final maxPp = settings.maxPosteriorPrecision;
-  final curvatureFloor = settings.fixes.curvatureFloor;
   for (var k = 0; k < np * b; k++) {
     final x = parent.expectedMean[k];
     final g1 = g.df(x);
-    final g2 = g.d2f(x);
     final ep = parent.expectedPrecision[k];
-    final info = pc1[k] * (g1 * g1);
-    final raw = ep + info + (-g2 * msg[k]);
+    final p = _clip(ep + pc1[k] * (g1 * g1), ep, maxPp);
+    parent.precision[k] = p;
     if (precisionOnly) {
       // `_top_precision_only`: the mean stays on the predictors, so there is
-      // no residual (and no curvature floor: the mean never moves).
-      parent.precision[k] = _clip(raw, ep, maxPp);
+      // no residual.
       parent.valuePredictionError[k] = 0.0;
       continue;
     }
-    final p = _clip(raw, curvatureFloor ? ep + info : ep, maxPp);
-    parent.precision[k] = p;
     parent.mean[k] = x + msg[k] * g1 / p;
   }
 }
@@ -1226,13 +1318,28 @@ void inputPredictionError(
 ) {
   final topLayer = layers.last;
   final top = states.last;
+  final childLayer = layers[layers.length - 2];
   final child = states[states.length - 2];
   final w = topLayer.weights!;
   final b = top.width;
-  final gd = ws.take(_sGain, child.nodes);
-  _gainTimesError(child, gd, settings.meanFieldUpdates);
   final msg = ws.take(_sMsg, top.nodes);
-  _gemmT(msg, w.data, child.nodes, top.nodes, w.cols, gd, b);
+  if (_integratesOtherParents(childLayer, settings)) {
+    final pc1 = ws.take(_sPc1, top.nodes);
+    _edgeMessages(
+      pc1,
+      msg,
+      w,
+      top,
+      topLayer,
+      child,
+      childLayer.isInputLayer,
+      ws,
+    );
+  } else {
+    final gd = ws.take(_sGain, child.nodes);
+    _gainTimesError(child, gd, settings.meanFieldUpdates);
+    _gemmT(msg, w.data, child.nodes, top.nodes, w.cols, gd, b);
+  }
   final g = topLayer.coupling;
   for (var j = 0; j < top.nodes; j++) {
     for (var s = 0; s < b; s++) {

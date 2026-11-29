@@ -333,9 +333,11 @@ def multi_structure(volatility_updates: str) -> dict:
 
 
 def ehgf_mgf_specs() -> dict[str, dict]:
-    """The relaxed eHGF's MGF terms (pyhgf #480, P1): the 3-level HGF with a
-    second volatility parent of strength 0.5 on node 1 (the sum over parents
-    and κ²), and mean-field (which has no such terms)."""
+    """The eHGF's volatility re-prediction with two volatility parents: the
+    3-level HGF with a second volatility parent of strength 0.5 on node 1, and
+    mean-field. #480 added MGF terms κ²/(2π̂) to the relaxed one (P1); #484
+    dropped them again, so both now take the parents at their predicted
+    means."""
     two_parents = continuous_3level("eHGF")
     two_parents["nodes"].append(
         {
@@ -349,6 +351,31 @@ def ehgf_mgf_specs() -> dict[str, dict]:
     return {
         "continuous_3level_eHGF_two_volatility_parents": two_parents,
         "continuous_3level_mean_field_eHGF": mean_field,
+    }
+
+
+def shared_child(volatility_updates: str) -> dict:
+    """An interior child with two value parents, one coupled by tanh (pyhgf
+    #483: each parent's relaxed update integrates the other parent over its
+    predicted belief, through the slope of its coupling function)."""
+    return {
+        "network": {"volatility_updates": volatility_updates},
+        "nodes": [
+            {"kind": "continuous-state", "params": {"precision": 10.0}},  # 0
+            {"kind": "continuous-state", "value_children": [0], "params": {"tonic_volatility": -3.0}},  # 1
+            {
+                "kind": "continuous-state",
+                "value_children": [1],
+                "coupling_fn": "tanh",
+                "params": {"tonic_volatility": -3.0, "mean": 0.3},
+            },  # 2
+            {
+                "kind": "continuous-state",
+                "value_children": {"idxs": [1], "strengths": [0.7]},
+                "params": {"tonic_volatility": -2.0},
+            },  # 3
+            {"kind": "continuous-state", "volatility_children": [1], "params": {"tonic_volatility": -3.0}},  # 4
+        ],
     }
 
 
@@ -814,6 +841,7 @@ def scenarios() -> list[dict]:
             }
         )
         out.append({"name": f"multi_structure_{mode}", "spec": multi_structure(mode), "inputs": two_inputs})
+        out.append({"name": f"shared_child_{mode}", "spec": shared_child(mode), "inputs": y})
     # Noise parents of continuous input nodes (pyhgf #477).
     # Scaled to keep every node well conditioned in every mode: the tanh
     # parent runs away (g' -> 0) once the inputs leave tanh's range.
@@ -894,6 +922,14 @@ def scenarios() -> list[dict]:
     )
     out.append(
         {
+            "name": "shared_child_time_steps",
+            "spec": shared_child("unbounded"),
+            "inputs": y,
+            "time_steps": irregular_time_steps(len(y)),
+        }
+    )
+    out.append(
+        {
             "name": "continuous_2level_unbounded_overflow",
             # ω1 = 706 puts log S = log t + κμ̂2 + ω1 above 700 for the first
             # trials, where hgf.dart's unbounded update leaves its linear-space
@@ -902,7 +938,7 @@ def scenarios() -> list[dict]:
             "inputs": y,
         }
     )
-    # The relaxed eHGF's MGF terms (pyhgf #480).
+    # The eHGF re-prediction with two volatility parents (pyhgf #480, #484).
     for name, spec in ehgf_mgf_specs().items():
         out.append({"name": name, "spec": spec, "inputs": y})
     out.append({"name": "binary_2level", "spec": binary_hgf(2), "inputs": u})

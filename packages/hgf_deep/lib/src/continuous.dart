@@ -198,21 +198,12 @@ void _predict(
     }
   }
 
-  // 2. Total volatility, with the MGF term κ²/(2π̂) unless mean-field.
-  Float64List? kMu, kVar;
+  // 2. Total volatility: the volatility parents enter at their predicted
+  // means (pyhgf #484).
+  Float64List? kMu;
   if (volParent != null) {
-    final kappa = volParent.volatilityWeights!;
     kMu = Float64List(n);
-    _mv(kMu, kappa, vlps!.expectedMean);
-    if (!meanField) {
-      kVar = Float64List(n);
-      _mv(
-        kVar,
-        kappa,
-        _map(vlps.expectedPrecision, (p) => 1.0 / (2.0 * p)),
-        squared: true,
-      );
-    }
+    _mv(kMu, volParent.volatilityWeights!, vlps!.expectedMean);
   }
 
   final driftScale = layer.isInputLayer ? 1.0 : t;
@@ -222,7 +213,6 @@ void _predict(
         lambda[a] * c.mean[a] + driftScale * (rho[a] + drift[a]);
     var total = omega[a];
     if (kMu != null) total = total + kMu[a];
-    if (kVar != null) total = total + kVar[a];
     var predVol = t * math.exp(total);
     if (!(predVol > 1e-128)) predVol = double.nan;
     final valueVar = vcv == null ? 0.0 : s2 * vcv[a];
@@ -340,6 +330,7 @@ void continuousUpdateSweep(
         ? null
         : _ValueChild(
             states[vc],
+            s,
             layer.weights!,
             layer.coupling,
             vc == 0,
@@ -369,12 +360,16 @@ void continuousUpdateSweep(
 final class _ValueChild {
   _ValueChild(
     this.state,
+    this.parent,
     this.weights,
     this.coupling,
     this.clamped,
     this.timeScale,
   );
   final LayerState state;
+
+  /// The parent layer, whose predicted beliefs enter the relaxed factors.
+  final LayerState parent;
   final Matrix weights;
   final Coupling coupling;
 
@@ -395,36 +390,76 @@ final class _VolatilityChild {
   final Layer layer;
 }
 
-/// `(effective precision, gain)` of each child node (`_relaxed_factors`).
+/// `(effective precision, gain)` of every edge (`_relaxed_factors`), each
+/// `n_child × n_parent` row-major: `relaxed_edge_factors` with the child
+/// given parent m alone, its other parents m′ integrated over their
+/// predicted beliefs through `(s·W(a, m′)·g'(μ̂_m′))² / π̂_m′` (pyhgf #483),
+/// s the child's time scale. Under mean-field, π̂_a for every edge.
 (Float64List, Float64List) _relaxedFactors(_ValueChild c, bool meanField) {
   final s = c.state;
-  if (meanField) return (s.expectedPrecision, s.expectedPrecision);
-  final cond = s.conditionalExpectedPrecision;
-  if (c.clamped) return (cond, cond);
-  final n = s.nodes;
-  final eff = Float64List(n), gain = Float64List(n);
-  for (var a = 0; a < n; a++) {
-    final piY = s.precision[a] - s.expectedPrecision[a];
-    final den = cond[a] + piY;
-    eff[a] = cond[a] * piY / den;
-    gain[a] = cond[a] * s.precision[a] / den;
+  final p = c.parent;
+  final nc = s.nodes, np = p.nodes;
+  final eff = Float64List(nc * np), gain = Float64List(nc * np);
+  if (meanField) {
+    for (var a = 0; a < nc; a++) {
+      eff.fillRange(a * np, a * np + np, s.expectedPrecision[a]);
+    }
+    return (eff, eff);
+  }
+  final slope = Float64List(np);
+  for (var m = 0; m < np; m++) {
+    slope[m] = c.coupling.df(p.expectedMean[m]);
+  }
+  final cols = c.weights.cols;
+  final wd = c.weights.data;
+  final ts = c.timeScale;
+  final ev = Float64List(np), loo = Float64List(np);
+  for (var a = 0; a < nc; a++) {
+    for (var m = 0; m < np; m++) {
+      final co = ts * wd[a * cols + m] * slope[m];
+      ev[m] = co * co / p.expectedPrecision[m];
+    }
+    // `leave_one_out_sum`: exclusive prefix plus suffix sums.
+    var pre = 0.0;
+    for (var m = 0; m < np; m++) {
+      loo[m] = pre;
+      pre = pre + ev[m];
+    }
+    var suf = 0.0;
+    for (var m = np - 1; m >= 0; m--) {
+      loo[m] = loo[m] + suf;
+      suf = suf + ev[m];
+    }
+    final invCond = 1.0 / s.conditionalExpectedPrecision[a];
+    final pa = s.precision[a];
+    final piY = pa - s.expectedPrecision[a];
+    for (var m = 0; m < np; m++) {
+      final cond = 1.0 / (invCond + loo[m]);
+      final k = a * np + m;
+      if (c.clamped) {
+        eff[k] = cond;
+        gain[k] = cond;
+      } else {
+        final den = cond + piY;
+        eff[k] = cond * piY / den;
+        gain[k] = cond * pa / den;
+      }
+    }
   }
   return (eff, gain);
 }
 
-/// `Σ_a s·W(a, m)·gain_a·δ_a` per parent node, s the child's time scale.
+/// `Σ_a s·W(a, m)·gain_am·δ_a` per parent node, s the child's time scale.
 Float64List _gainMessage(_ValueChild c, Float64List gain, int nParent) {
   final s = c.state;
-  final ge = Float64List(s.nodes);
-  for (var a = 0; a < s.nodes; a++) {
-    ge[a] = gain[a] * s.valuePredictionError[a];
-  }
-  final out = Float64List(nParent);
-  _mtv(out, c.weights, ge);
+  final cols = c.weights.cols;
+  final wd = c.weights.data;
   final ts = c.timeScale;
-  if (ts != 1.0) {
-    for (var k = 0; k < nParent; k++) {
-      out[k] = ts * out[k];
+  final out = Float64List(nParent);
+  for (var a = 0; a < s.nodes; a++) {
+    final delta = s.valuePredictionError[a];
+    for (var m = 0; m < nParent; m++) {
+      out[m] = out[m] + ts * wd[a * cols + m] * gain[a * nParent + m] * delta;
     }
   }
   return out;
@@ -439,16 +474,22 @@ void _addValuePrecision(
 ) {
   final (eff, gain) = _relaxedFactors(c, meanField);
   final m = pwpe.length;
+  // Σ_a (s·W)²·π^eff_am: the time scale of a state-layer child (pyhgf #478).
   final info = Float64List(m);
-  _mtv(info, c.weights, eff, squared: true);
-  // (s·W)² = s²·W²: the time scale of a state-layer child (pyhgf #478).
-  final ts2 = c.timeScale * c.timeScale;
+  final cols = c.weights.cols;
+  final wd = c.weights.data;
+  final ts = c.timeScale;
+  for (var a = 0; a < c.state.nodes; a++) {
+    for (var k = 0; k < m; k++) {
+      final sw = ts * wd[a * cols + k];
+      info[k] = info[k] + sw * sw * eff[a * m + k];
+    }
+  }
   final msg = _gainMessage(c, gain, m);
   final g = c.coupling;
   for (var k = 0; k < m; k++) {
     final g1 = g.df(evalMean[k]);
-    pwpe[k] =
-        pwpe[k] + (ts2 * info[k] * (g1 * g1) + -g.d2f(evalMean[k]) * msg[k]);
+    pwpe[k] = pwpe[k] + (info[k] * (g1 * g1) + -g.d2f(evalMean[k]) * msg[k]);
   }
 }
 
@@ -514,29 +555,10 @@ double _finalize(double expected, double pwpe, double max) {
   return math.min(p, max);
 }
 
-/// `_volatility_parents_mgf`: Σ_m κ_am² / (2 π̂_m) per child a, the MGF term
-/// the relaxed prediction adds to the child's log-volatility.
-Float64List _volatilityParentsMgf(LayerState parent, _VolatilityChild c) {
-  final out = Float64List(c.state.nodes);
-  _mv(
-    out,
-    c.kappa,
-    _map(parent.expectedPrecision, (p) => 1.0 / (2.0 * p)),
-    squared: true,
-  );
-  return out;
-}
-
 /// The known variance of each volatility child's prediction: the carried
 /// variance reconstructed from π̄ (`_child_previous_variance`) plus the
-/// variance its value parents add (`_value_coupling_variance`). [mgf] is
-/// [_volatilityParentsMgf], or null under mean-field updates.
-Float64List _knownVariance(
-  LayerState parent,
-  _VolatilityChild c,
-  double t,
-  Float64List? mgf,
-) {
+/// variance its value parents add (`_value_coupling_variance`).
+Float64List _knownVariance(LayerState parent, _VolatilityChild c, double t) {
   final s = c.state;
   final n = s.nodes;
   final omega = c.layer.tonicVolatility!;
@@ -544,8 +566,7 @@ Float64List _knownVariance(
   _mv(kMu, c.kappa, parent.expectedMean);
   final out = Float64List(n);
   for (var a = 0; a < n; a++) {
-    var total = omega[a] + kMu[a];
-    if (mgf != null) total = total + mgf[a];
+    final total = omega[a] + kMu[a];
     final previous = _floor(
       1.0 / s.conditionalExpectedPrecision[a] - t * math.exp(total),
       1e-128,
@@ -626,8 +647,7 @@ void _posteriorEhgf(
 
 /// `_volatility_precision_pwpe_ehgf`: each κ edge re-predicts the child's
 /// volatility with its parent at the new posterior mean (the others at
-/// their predictions), plus the MGF term of every parent unless mean-field
-/// (pyhgf #480); each edge's increment is floored at 0.
+/// their predictions); each edge's increment is floored at 0.
 void _addVolatilityPrecisionEhgf(
   Float64List pwpe,
   Float64List posteriorMean,
@@ -637,8 +657,7 @@ void _addVolatilityPrecisionEhgf(
   bool meanField,
 ) {
   final s = c.state;
-  final mgf = meanField ? null : _volatilityParentsMgf(parent, c);
-  final previous = _knownVariance(parent, c, t, mgf);
+  final previous = _knownVariance(parent, c, t);
   final omega = c.layer.tonicVolatility!;
   final kMu = Float64List(s.nodes);
   _mv(kMu, c.kappa, parent.expectedMean);
@@ -649,14 +668,11 @@ void _addVolatilityPrecisionEhgf(
     final aux = 1.0 / s.precision[a] + d * d;
     final prev = previous[a];
     final base = omega[a] + kMu[a];
-    final mgfA = mgf == null ? 0.0 : mgf[a];
     for (var m = 0; m < cols; m++) {
       final kappa = kd[a * cols + m];
       final predVol =
           t *
-          math.exp(
-            base + kappa * (posteriorMean[m] - parent.expectedMean[m]) + mgfA,
-          );
+          math.exp(base + kappa * (posteriorMean[m] - parent.expectedMean[m]));
       final expected = 1.0 / (prev + predVol);
       final eff = predVol * expected;
       final weight = (predVol - prev) * expected;
@@ -678,12 +694,7 @@ void _posteriorUnbounded(
 ) {
   final child = c.state;
   final omega = c.layer.tonicVolatility!;
-  final previous = _knownVariance(
-    s,
-    c,
-    t,
-    settings.meanFieldUpdates ? null : _volatilityParentsMgf(s, c),
-  );
+  final previous = _knownVariance(s, c, t);
   final logT = math.log(t);
   final maxPp = settings.maxPosteriorPrecision;
   final cols = c.kappa.cols;

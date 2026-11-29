@@ -9,10 +9,9 @@ rshgf follows JAX until the first NaN and then keeps going: Rust's
 ``f64::max`` / ``min`` drop a NaN operand where ``jnp.maximum`` / ``clip``
 propagate it, so the backends part ways silently (rshgf in float32 here).
 
-The cause is the floor of the value posterior's precision (see P18 in
-../README.md): each scheme runs again with the proposed curvature floor
-(``_CurvatureFloor`` of tool/parity/gen_deep_fixtures.py, a patch of pyhgf's
-``vectorised_layer_posterior_update``), which stays finite."""
+The cause was the floor of the value posterior's precision (see P18 in
+../README.md). pyhgf #481 fixed it by dropping the second-order term of the
+value posterior: on a pyhgf with #481, every scheme stays finite."""
 
 import _common  # noqa: F401, I001  (first: sets float64 JAX)
 
@@ -32,11 +31,8 @@ y = rng.normal(size=(60, 2))
 
 import dataclasses  # noqa: E402
 
-from gen_deep_fixtures import _CurvatureFloor, _Nothing  # noqa: E402
-
-for patch, vol in [(p, v) for p in (_Nothing, _CurvatureFloor)
-                   for v in ("unbounded", "eHGF", "standard")]:
-    with patch():
+for vol in ("unbounded", "eHGF", "standard"):
+    if True:
         net = DeepNetwork(volatility_updates=vol, coupling_fn=jnp.tanh)
         for size in (2, 4, 3):
             net = net.add_layer(size=size)
@@ -50,6 +46,6 @@ for patch, vol in [(p, v) for p in (_Nothing, _CurvatureFloor)
         finite = np.isfinite(mv).all(axis=1)
         first_nan = int(np.argmin(finite)) if not finite.all() else None
         peak = np.nanmax(np.where(np.isfinite(mv), mv, np.nan), axis=1)
-        print(f"{'floor' if patch is _CurvatureFloor else 'pyhgf':5s} {vol:9s} hidden mean_vol max at t=0,10,20,30: "
+        print(f"pyhgf {vol:9s} hidden mean_vol max at t=0,10,20,30: "
               + ", ".join(f"{peak[t]:.3g}" for t in (0, 10, 20, 30))
               + f"   first NaN at sample: {first_nan}")

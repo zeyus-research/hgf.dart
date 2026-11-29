@@ -55,9 +55,9 @@ enum VolatilityUpdates {
   /// The enhanced HGF: mean first, then a precision update floored at zero.
   ///
   /// The precision update re-predicts each volatility child from the new
-  /// mean with the formula of the prediction step, so under relaxed updates
-  /// it includes the MGF terms Σ_p κ_p² / (2 π̂_p) of the child's volatility
-  /// parents (pyhgf #480; without them 3-level HGFs diverged).
+  /// mean with the formula of the prediction step, in which volatility
+  /// parents enter at their predicted means under both the relaxed and the
+  /// mean-field updates (pyhgf #484).
   eHGF('eHGF'),
 
   /// The unbounded approximation (pyhgf's default; Mathys et al., 2026).

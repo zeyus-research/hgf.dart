@@ -1,3 +1,19 @@
+## Unreleased
+
+- Parity with pyhgf `cd7e176d` (fixtures regenerated):
+  - #484: volatility parents enter the predicted volatility at their
+    predicted means under the relaxed updates too. The MGF terms
+    `Σ κ²/(2π̂)` that #480 added to the relaxed prediction and the eHGF
+    re-prediction are gone.
+  - #483: the relaxed posterior conditions each value-coupling edge on its
+    own parent. A child's precision for the edge from parent b is
+    `π̄_{a|b} = 1/(1/π̄_a + Σ_{m≠b} (t α_m g'(μ̂_m))²/π̂_m)`, with its other
+    value parents integrated over their predicted beliefs. This only
+    changes children with several value parents. `Network`,
+    `BatchNetwork` and its tangents. New `shared_child_*` fixtures.
+  - #486's default (`coupling_moments="taylor"`) matches up to rounding.
+    The opt-in `"exact"` moments are not ported yet.
+
 ## 0.1.0
 
 - `DpProposals` (with `dpProposalCount`, `dpCandidatesKept`) is exported,

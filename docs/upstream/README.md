@@ -14,9 +14,11 @@ cd tool/parity && uv run python ../../docs/upstream/pyhgf/<script>.py
 Run the dart2wasm repros with `docs/upstream/dart2wasm/run.sh` (needs `dart`
 and `node`; `taskset -c 2 ./run.sh` gives steadier timings).
 
-Checked against pyhgf `d9958ece` (0.3.3, with #475–#478) and Dart 3.13.7.
-#475 fixed P2 and P13 upstream (kept below for the record); #478 shrank P21
-but did not fix it.
+Checked against pyhgf `cd7e176d` (0.3.3 with #475–#486) and Dart 3.13.7.
+#475 fixed P2 and P13 upstream, #480 P1 and #481 P18 (kept below for the
+record); #478 shrank P21 but did not fix it. #484 then removed the MGF terms
+that #480 had added to the relaxed prediction (P1's fix now holds without
+them).
 
 | id | where | issue | severity | reported |
 |---|---|---|---|---|
@@ -37,7 +39,7 @@ but did not fix it.
 | [P15](#p15) | pyhgf JAX | dp-state results depend on JAX's PRNG mode and precision; the tests pin the legacy mode | low | [ ] |
 | [P16](#p16) | pyhgf JAX | dp-state `batch_size` ≠ number of clusters fails inside the scan | low | [ ] |
 | [P17](#p17) | pyhgf JAX + rshgf | unbounded volatility update (the default) runs away on 3-level binary HGFs | **high**: runaway beliefs | [ ] |
-| [P18](#p18) | pyhgf JAX + rshgf | `DeepNetwork`'s volatility levels run away (all three updates), then NaN: the value posterior's precision floor lets the curvature term cancel the evidence | **high**: NaN | [ ] |
+| [P18](#p18) | pyhgf JAX + rshgf | `DeepNetwork`'s volatility levels run away (all three updates), then NaN: the value posterior's precision floor lets the curvature term cancel the evidence | **high**: NaN | fixed in #481 |
 | [P19](#p19) | pyhgf JAX | `DeepNetwork`: exp overflow and a cancelling reconstruction turn a runaway volatility level into NaN; an improper 0/0 posterior after it | medium: NaN | [ ] |
 | [P20](#p20) | pyhgf JAX | dp-state defines no surprise, so a dp network can't be fitted (suggestion: the CRP predictive) | feature | [ ] |
 | [P21](#p21) | pyhgf JAX + rshgf | the noise prediction error (#477) counts a bias parent's placeholder precision as α² of variance | medium: biased noise learning | [ ] |
@@ -407,6 +409,14 @@ stay bounded at all three. The playground's categorical preset uses −8.
 
 ### P18
 
+**Fixed upstream in #481** (`8580c092`), more strongly than proposed below:
+the value posterior of volatile layers is now first-order in the coupling
+function. The `−g″·msg` term is dropped whatever its sign, not only floored.
+hgf_deep followed and `DeepFixes.curvatureFloor` is gone. The repro's
+three schemes stay finite on `cd7e176d`, and the `p18_*` fixtures of
+hgf_deep (P18's setting) check it. The analysis below is the original
+report.
+
 **`DeepNetwork`'s implied volatility levels run away, under all three
 volatility updates, even with the weights frozen** (JAX, and rshgf up to the
 first NaN). Found while porting the vectorised backend (hgf_deep, which
@@ -453,11 +463,8 @@ floor standard  hidden mean_vol max at t=0,10,20,30: -0.00938, 0.0881, 0.301, 0.
 
 and in hgf_deep, 500 samples on five seeds of the same setting stay finite
 under every scheme (μ_vol ≤ 1.7; pyhgf goes NaN at samples 5–270).
-**hgf.dart:** `DeepFixes.curvatureFloor`, on by default
-(`DeepFixes.recommended`; `DeepFixes.none`, `DeepNetwork.defaultFixes` or
-`-DHGF_DEEP_UPSTREAM=true` give pyhgf). The `floor_*` fixtures check it
-against the patched JAX (`_CurvatureFloor` in
-[`tool/parity/gen_deep_fixtures.py`](../../tool/parity/gen_deep_fixtures.py)).
+**hgf.dart (until #481):** `DeepFixes.curvatureFloor`, checked by
+`floor_*` fixtures against a patched JAX. Both are removed.
 
 **Still open: learning.** With weight learning on 2-D classification (moons,
 circles; 2-16-16-1 tanh, Adam 0.01) the floor removes most NaN (moons

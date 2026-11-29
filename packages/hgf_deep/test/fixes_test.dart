@@ -1,4 +1,4 @@
-/// The corrections of [DeepFixes] on the setting of upstream P18
+/// The corrections of [DeepFixes], and the setting of upstream P18
 /// (docs/upstream/README.md#p18): a 2-4-3 tanh network, N(0, 0.5²) weights
 /// held fixed, N(0, 1) predictors and targets.
 library;
@@ -48,28 +48,20 @@ void main() {
   });
 
   for (final update in DeepVolatilityUpdate.values) {
-    test(
-      'P18 (${update.name}): pyhgf runs away, the curvature floor does not',
-      () {
-        for (var seed = 0; seed < 5; seed++) {
-          expect(
-            _firstNaN(update, DeepFixes.none, seed),
-            greaterThanOrEqualTo(0),
-            reason: 'upstream behaviour, seed $seed',
-          );
-          expect(
-            _firstNaN(update, const DeepFixes(curvatureFloor: true), seed),
-            -1,
-            reason: 'curvature floor, seed $seed',
-          );
-          expect(
-            _firstNaN(update, DeepFixes.recommended, seed),
-            -1,
-            reason: 'all fixes, seed $seed',
-          );
-        }
-      },
-    );
+    test('P18 (${update.name}): no runaway since pyhgf #481', () {
+      for (var seed = 0; seed < 5; seed++) {
+        expect(
+          _firstNaN(update, DeepFixes.none, seed),
+          -1,
+          reason: 'upstream behaviour, seed $seed',
+        );
+        expect(
+          _firstNaN(update, DeepFixes.recommended, seed),
+          -1,
+          reason: 'all fixes, seed $seed',
+        );
+      }
+    });
   }
 
   test('logSpaceVolatility: an overflowing volatility level stays finite', () {

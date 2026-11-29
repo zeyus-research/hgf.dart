@@ -199,13 +199,12 @@ to match pyhgf until the fixes reach it (the parity tests do).
   and records a KL divergence and a surprise of 0; pyhgf makes α ±∞ and
   scores the empty cells' binary surprise (which a fit counts).
 
-### The relaxed eHGF update and its MGF terms
+### Volatility parents in the relaxed updates
 
-The eHGF precision update re-predicts each volatility child's volatility
-from the parent's new mean. Under relaxed updates that re-prediction
-includes the terms `Σ_p κ_p² / (2 π̂_p)` (one per volatility parent of the
-child), as the relaxed prediction step does. pyhgf added them in #480
-(after 0.3.3); before that, hgf.dart had them as the opt-in
-`ehgfMgfCorrection`, which is gone now that the engine matches pyhgf with
-them. Without the terms a 3-level continuous HGF diverged (NaN from trial
-44 on pyhgf's USD/CHF example).
+Volatility coupling is mean-field under both the relaxed and the
+mean-field updates: a volatility parent enters its children's predicted
+volatility at its predicted mean, and the eHGF precision update re-predicts
+with the same formula. pyhgf #480 had added the MGF terms
+`Σ_p κ_p² / (2 π̂_p)` to the relaxed prediction. #484 removed them again,
+because the average gain over the parent's belief is at most its value at
+the average variance (Jensen), and the MGF factor has no upper bound.
