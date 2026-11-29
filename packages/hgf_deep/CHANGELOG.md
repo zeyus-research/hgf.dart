@@ -1,4 +1,4 @@
-## Unreleased
+## 0.1.1
 
 - Parity with pyhgf `cd7e176d` (fixtures regenerated):
   - #481 (P18, reported from here): the value posterior of volatile layers

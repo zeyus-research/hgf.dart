@@ -1,4 +1,4 @@
-## Unreleased
+## 0.1.1
 
 - Parity with pyhgf `cd7e176d` (fixtures regenerated):
   - #484: volatility parents enter the predicted volatility at their

@@ -1,4 +1,4 @@
-## Unreleased
+## 0.1.1
 
 - The trial IR (GPU and CPU kernels) follows pyhgf #484 (no MGF terms in
   the relaxed prediction or the eHGF re-prediction) and #483 (per-edge

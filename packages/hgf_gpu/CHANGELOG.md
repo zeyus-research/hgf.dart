@@ -1,4 +1,4 @@
-## Unreleased
+## 0.1.1
 
 - Deep kernels follow pyhgf #481 (first-order value posterior, no
   curvature floor), #484 (no MGF term in the volatility level) and #483.
