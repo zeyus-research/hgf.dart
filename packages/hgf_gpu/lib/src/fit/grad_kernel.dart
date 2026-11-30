@@ -406,4 +406,8 @@ final class _Source implements TrialSource {
   @override
   String previousResponse() =>
       'select(-1.0f, resp[(max(t, 1u) - 1u) * B + e], t > 0u)';
+
+  @override
+  String covariate(int j) =>
+      throw UnsupportedError('GradKernel has no covariates (use GpuFitter)');
 }

@@ -1,3 +1,28 @@
+## Unreleased
+
+- **Readout covariates.** `ExprReadout` reads per-trial data next to
+  beliefs and parameters (`covariates:`; `ResponseModel.covariates`).
+  Subjects carry them in `Subject.covariates` (`nTime x nCovariates`,
+  row-major), and the `…After` methods take the trial's row (`covariates`,
+  `covariatesAt`). They are wired through the batched objective (forward
+  and reverse mode, `IrReverse` registers), `simulate`, `simulateChoices`,
+  `simulateCoupled`, the GPU fit kernel (`TrialSource.covariate`; the
+  subject table gains a sixth word), the model documents (`DataLayout.
+  covariateColumns`, read from the columns the readout names; `toCsv`
+  writes them back), the Web Worker transport, and the Dart and Python
+  exports (`ExportData.covariates` / `covariateNames`, `exportCovariates`).
+  `HgfKernel` (`GpuBatch`) and the reverse-mode spike `GradKernel` refuse
+  them for now. On a trial without a response a covariate is not read, so
+  it may be missing (NaN) there, in reverse-mode gradients too. When
+  simulating, a NaN covariate gives a NaN (missed) response.
+  `ExportData` checks its covariates: names with the values, whole rows,
+  the response's names in its order (`ExportSpec`), and no clash with
+  another column's name.
+- Python export: a missed (NaN) response no longer makes the gradients of
+  `ExprReadout` and `GaussianReadout` NaN. The value was masked, but
+  `jnp.where` passed `0 x NaN` back, so PyMC's MAP failed on any data with
+  a missed response. Found with the covariate document test.
+
 ## 0.1.1
 
 - The trial IR (GPU and CPU kernels) follows pyhgf #484 (no MGF terms in

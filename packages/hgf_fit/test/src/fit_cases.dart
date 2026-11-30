@@ -697,6 +697,61 @@ List<FitCase> fitCases() {
     ));
   }
   {
+    // ExprReadout.gaussian with covariates: the response reads a cue and a
+    // condition code from the data on each trial, next to a belief.
+    final model = HgfModel(
+      network: Network()
+        ..addNodes(precision: 4)
+        ..addNodes(valueChildren: [0], tonicVolatility: -3),
+      response: ExprReadout.gaussian(
+        mean: 'w * mu + c * cue + where(cond > 0.5, b, 0)',
+        precision: 'exp(logPrecision)',
+        beliefs: {'mu': (node: 1, field: NodeField.expectedMean)},
+        parameters: {'w': 1.0, 'c': 0.5, 'b': 0.0, 'logPrecision': 1.0},
+        covariates: ['cue', 'cond'],
+      ),
+      parameters: [
+        Parameter.node(
+          'omega2',
+          1,
+          NodeField.tonicVolatility,
+          prior: const Normal(-3, 2),
+        ),
+        Parameter.response('w', prior: const Normal(0, 1)),
+        Parameter.response('c', prior: const Normal(0, 1)),
+        Parameter.response('b', prior: const Normal(0, 1)),
+        Parameter.response('logPrecision', prior: const Normal(0, 2)),
+      ],
+    );
+    final covariates = Float64List.fromList([
+      for (var t = 0; t < data.length; t++) ...[
+        math.cos(t / 7),
+        (t ~/ 25).isEven ? 0.0 : 1.0,
+      ],
+    ]);
+    final s = Subject(inputs: data, covariates: covariates);
+    final sim = model.simulate(
+      [s],
+      [
+        [-3.0, 0.8, 0.5, -0.4, 1.0],
+      ],
+      math.Random(16),
+    )[0];
+    sim[23] = double.nan;
+    // A missing covariate on the trial without a response costs nothing,
+    // in the gradients too (`c * cue` would pass 0 x NaN back).
+    covariates[23 * 2] = double.nan;
+    cases.add((
+      name: 'ExprReadout gaussian with covariates',
+      model: model,
+      subjects: [Subject(inputs: data, responses: sim, covariates: covariates)],
+      points: [
+        [-3.0, 0.8, 0.5, -0.4, 1.0],
+        [-2.0, 1.2, -0.3, 0.6, 0.2],
+      ],
+    ));
+  }
+  {
     // ExprReadout.surprise: a Laplace (double-exponential) response.
     final model = HgfModel(
       network: Network()

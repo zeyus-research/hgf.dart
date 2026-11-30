@@ -24,6 +24,11 @@ extension _DocumentScript on DartExport {
     if (layout.options case final o?) {
       b.writeln('  options: [${o.map(DartExport._str).join(', ')}],');
     }
+    if (layout.covariateColumns.isNotEmpty) {
+      b.writeln(
+        '  covariateColumns: [${layout.covariateColumns.map(DartExport._str).join(', ')}],',
+      );
+    }
     for (final (key, v) in [
       ('participantColumn', layout.participantColumn),
       ('timeColumn', layout.timeColumn),

@@ -1,0 +1,18 @@
+name: risetogether_example
+description: >-
+  HGF models of the RiseTogether ball-balancing task, fitted with hgf_fit on
+  the CPU (an isolate pool) or the GPU (hgf_gpu). Example only; not published.
+publish_to: none
+
+resolution: workspace
+
+environment:
+  sdk: ^3.10.0
+
+dependencies:
+  hgf: ^0.1.1
+  hgf_fit: ^0.1.1
+  hgf_gpu: ^0.1.1
+
+dev_dependencies:
+  lints: ^6.0.0

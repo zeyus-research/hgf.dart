@@ -79,7 +79,7 @@ final class GpuFitter implements PassRunner {
   String? fallbackReason;
 
   final _models = <(Network, ResponseModel, String, bool, int), _Model?>{};
-  final _subjectData = Expando<Map<(int, int, bool), _SubjectData>>();
+  final _subjectData = Expando<Map<(int, int, bool, int), _SubjectData>>();
   bool _disposed = false;
 
   @override
@@ -211,13 +211,15 @@ final class GpuFitter implements PassRunner {
     final nCols = model.network.nInputColumns;
     final nIn = model.network.inputIdxs.length;
     final uses = model.response.usesResponses;
+    final nCov = model.response.covariates.length;
     final byLayout = _subjectData[subjects] ??= {};
-    return byLayout[(nCols, nIn, uses)] ??= _SubjectData(
+    return byLayout[(nCols, nIn, uses, nCov)] ??= _SubjectData(
       backend,
       subjects,
       nCols,
       nIn,
       uses,
+      nCov,
     );
   }
 
@@ -244,6 +246,7 @@ final class _SubjectData {
     int nCols,
     int nIn,
     bool usesResponses,
+    int nCov,
   ) {
     var words = 0;
     var maxTime = 0;
@@ -270,8 +273,13 @@ final class _SubjectData {
           throw ArgumentError('$s: ${r.length} responses for $nTime trials');
         }
       }
+      if (nCov > 0 && s.covariates?.length != nTime * nCov) {
+        throw ArgumentError(
+          '$s: covariates must have $nCov values per trial ($nTime trials)',
+        );
+      }
       if (nTime > maxTime) maxTime = nTime;
-      words += s.inputs.length + (s.observed?.length ?? 0);
+      words += s.inputs.length + (s.observed?.length ?? 0) + nTime * nCov;
       words += (s.timeSteps?.length ?? 0) + (usesResponses ? nTime : 0);
     }
     final data = Uint32List(words < 4 ? 4 : words);
@@ -297,6 +305,9 @@ final class _SubjectData {
         ..[j * subjectStride + 3] = put(s.timeSteps, nTime)
         ..[j * subjectStride + 4] = usesResponses
             ? put(s.responses, nTime)
+            : noData
+        ..[j * subjectStride + 5] = nCov > 0
+            ? put(s.covariates, nTime * nCov)
             : noData;
     }
     if (data.length * 4 > backend.maxStorageBufferBytes) {

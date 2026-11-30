@@ -110,6 +110,13 @@ abstract class ResponseModel {
     math.Random rng,
   ) => throw UnsupportedError('$runtimeType cannot simulate responses');
 
+  /// The names of the per-trial data values the model reads (e.g. an
+  /// [ExprReadout]'s covariates), in order; empty for most models. A
+  /// subject then carries them in [Subject.covariates] (`nTime x
+  /// covariates.length`, row-major), and the callers pass trial `t`'s row
+  /// to the `…After` methods (`covariates`, from `covariatesAt`).
+  List<String> get covariates => const [];
+
   /// Whether the model reads the previous trial's response (e.g.
   /// [SoftmaxReadout.stickiness]). The callers always go through
   /// [surpriseAfter], [surprisePartialsAfter] and [sampleAfter], which
@@ -135,7 +142,8 @@ abstract class ResponseModel {
   ) {}
 
   /// [surprise], given the response on trial `t − 1` ([previous]; NaN on the
-  /// first trial and after a missed one) and the carried [state].
+  /// first trial and after a missed one), the carried [state] and this
+  /// trial's [covariates] (from [covariatesAt]; see [ResponseModel.covariates]).
   double surpriseAfter(
     BatchNetwork network,
     int element,
@@ -146,10 +154,12 @@ abstract class ResponseModel {
     int offset, {
     Float64List? state,
     int stateAt = 0,
+    Float64List? covariates,
+    int covariatesAt = 0,
   }) => surprise(network, element, t, response, params, offset);
 
-  /// [surprisePartials], given the response on trial `t − 1` and the
-  /// carried [state].
+  /// [surprisePartials], given the response on trial `t − 1`, the carried
+  /// [state] and this trial's [covariates].
   double surprisePartialsAfter(
     BatchNetwork network,
     int element,
@@ -161,11 +171,13 @@ abstract class ResponseModel {
     ResponsePartials partials, {
     Float64List? state,
     int stateAt = 0,
+    Float64List? covariates,
+    int covariatesAt = 0,
   }) =>
       surprisePartials(network, element, t, response, params, offset, partials);
 
   /// [sample], given the response on trial `t − 1` (the previous draw when
-  /// simulating) and the carried [state].
+  /// simulating), the carried [state] and this trial's [covariates].
   double sampleAfter(
     BatchNetwork network,
     int element,
@@ -176,6 +188,8 @@ abstract class ResponseModel {
     math.Random rng, {
     Float64List? state,
     int stateAt = 0,
+    Float64List? covariates,
+    int covariatesAt = 0,
   }) => sample(network, element, t, params, offset, rng);
 
   /// This response model as JSON, with a `"type"` key, for `FitCodec` (e.g. to
@@ -947,6 +961,8 @@ final class SoftmaxReadout extends ResponseModel {
     int offset, {
     Float64List? state,
     int stateAt = 0,
+    Float64List? covariates,
+    int covariatesAt = 0,
   }) {
     if (response.isNaN) return 0.0;
     final r = _choice(response);
@@ -1007,6 +1023,8 @@ final class SoftmaxReadout extends ResponseModel {
     ResponsePartials partials, {
     Float64List? state,
     int stateAt = 0,
+    Float64List? covariates,
+    int covariatesAt = 0,
   }) {
     if (response.isNaN) return 0.0;
     final beta = params[offset];
@@ -1104,6 +1122,8 @@ final class SoftmaxReadout extends ResponseModel {
     math.Random rng, {
     Float64List? state,
     int stateAt = 0,
+    Float64List? covariates,
+    int covariatesAt = 0,
   }) {
     final z = _logNormaliser(
       network,

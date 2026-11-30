@@ -1566,10 +1566,30 @@ class _ResponsePanel extends StatelessWidget {
                 _params(v) == null ? 'Write name = value, …' : null,
             onCommit: (v) => _set(readout: {...ro, 'parameters': _params(v)}),
           ),
+          CommitField(
+            label: 'Covariates (data columns, comma-separated)',
+            value: ((ro['covariates'] as List<Object?>?) ?? const []).join(
+              ', ',
+            ),
+            validate: (v) => _names(v) == null
+                ? 'Write column names, comma-separated'
+                : null,
+            onCommit: (v) {
+              final names = _names(v)!;
+              _set(
+                readout: {
+                  for (final e in ro.entries)
+                    if (e.key != 'covariates') e.key: e.value,
+                  if (names.isNotEmpty) 'covariates': names,
+                },
+              );
+            },
+          ),
           const SizedBox(height: 4),
           Text(
             'Beliefs are read as node.field (x1.expected_mean); previous is '
-            'the last choice (−1 on the first trial).',
+            'the last choice (−1 on the first trial); a covariate is the '
+            'value of its data column (or transform) on each step.',
             style: Theme.of(context).textTheme.bodySmall,
           ),
         ];
@@ -1597,6 +1617,22 @@ Map<String, double>? _params(String v) {
     final value = double.tryParse(part.substring(eq + 1).trim());
     if (name.isEmpty || value == null) return null;
     out[name] = value;
+  }
+  return out;
+}
+
+/// Comma-separated names (null if one is not a valid identifier, or
+/// repeats).
+List<String>? _names(String v) {
+  final out = <String>[];
+  for (final part in v.split(',')) {
+    final name = part.trim();
+    if (name.isEmpty) continue;
+    if (!RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$').hasMatch(name) ||
+        out.contains(name)) {
+      return null;
+    }
+    out.add(name);
   }
   return out;
 }

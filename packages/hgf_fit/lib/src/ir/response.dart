@@ -40,12 +40,14 @@ GpuResponse irResponseOf(ResponseModel response) => switch (response) {
     :final expressions,
     :final beliefs,
     :final parameters,
+    :final covariates,
   ) =>
     GpuExprReadout(
       kind: kind.name,
       expressions: expressions,
       beliefs: beliefs,
       parameters: parameters,
+      covariates: covariates,
     ),
   BinarySoftmaxReadout(:final node, :final inverseTemperature) =>
     GpuBinarySoftmax(node: node, inverseTemperature: inverseTemperature),

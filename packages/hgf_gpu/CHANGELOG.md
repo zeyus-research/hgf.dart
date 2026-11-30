@@ -1,3 +1,9 @@
+## Unreleased
+
+- `GpuFitter` reads `ExprReadout` covariates (`Subject.covariates`; the
+  subject table gains a sixth word). `HgfKernel` and `GradKernel` refuse
+  them.
+
 ## 0.1.1
 
 - Deep kernels follow pyhgf #481 (first-order value posterior, no

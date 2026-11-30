@@ -9,6 +9,7 @@ environment:
 workspace:
   - packages/hgf
   - packages/hgf_fit
+  - packages/hgf_fit/example/risetogether
   - packages/hgf_deep
   - packages/hgf_gpu
   - packages/hgf_widgets

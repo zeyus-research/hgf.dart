@@ -53,9 +53,30 @@ File('draws.json').writeAsStringSync(post.toJson());  // for ArviZ
   temperature), `ObservationSurprise` (fit the perceptual model to the
   observations alone, e.g. with `TotalGaussianSurprise`),
   `CategoricalSoftmaxReadout`, `SoftmaxReadout` (choices among options
-  valued at weighted beliefs: bandits, the Iowa Gambling Task), or your own
-  with `ResponseModel.fn`. Each also simulates responses
-  (`HgfModel.simulate`), for parameter recovery.
+  valued at weighted beliefs: bandits, the Iowa Gambling Task),
+  `ExprReadout` (choices, Gaussian reports or any surprise written as
+  expressions of beliefs and parameters), or your own with
+  `ResponseModel.fn`. Each also simulates responses (`HgfModel.simulate`),
+  for parameter recovery.
+- **Covariates.** An `ExprReadout` can read data on each trial next to the
+  beliefs (`covariates: ['item', 'outcome']`): the stimulus, a condition
+  code, the outcome just seen. A subject carries them in
+  `Subject.covariates` (`nTime x nCovariates`); a model document reads
+  them from the columns of the same names. They work everywhere the
+  readout does: exact and reverse-mode gradients (no derivative with
+  respect to the data), simulation, the GPU fitter, and the Dart and
+  pyhgf + PyMC exports.
+
+  ```dart
+  final readout = ExprReadout.gaussian(
+    mean: 'where(item == 0, a0, a1) + w * outcome + b * mu',
+    precision: 'prec',
+    beliefs: {'mu': (node: 1, field: NodeField.mean)},
+    parameters: {'a0': 4, 'a1': 4, 'w': 0.5, 'b': 0.5, 'prec': 1},
+    covariates: ['item', 'outcome'],
+  );
+  final subject = Subject(inputs: u, responses: ratings, covariates: cov);
+  ```
 - **Choice tasks.** Where the choice decides what the agent sees (only the
   chosen arm's or deck's outcome), `HgfModel.simulateChoices(subjects, x,
   rng, reveals: …)` runs the closed loop: predict, draw a choice, reveal

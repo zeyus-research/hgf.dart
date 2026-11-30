@@ -199,6 +199,7 @@ extension _PythonDocument on PythonExport {
     b
       ..writeln('    ],')
       ..writeln('    responses=${strs(layout.responseColumns)},')
+      ..writeln('    covariates=${strs(layout.covariateColumns)},')
       ..writeln(
         '    options=${layout.options == null ? 'None' : strs(layout.options!)},',
       )
@@ -1543,6 +1544,7 @@ def participants(table):
     in_cols = [[col(n, "input " + i["name"]) for n in i["columns"]] for i in inputs]
     obs_cols = [None if i["observed"] is None else col(i["observed"], "observed flags of " + i["name"]) for i in inputs]
     r_cols = [col(n, "responses") for n in LAYOUT["responses"]]
+    c_cols = [col(n, "covariate") for n in LAYOUT.get("covariates", [])]
     t_col = None if LAYOUT["time"] is None else col(LAYOUT["time"], "time")
     dt_col = None if LAYOUT["time_step"] is None else col(LAYOUT["time_step"], "time steps")
     options = LAYOUT["options"]
@@ -1608,6 +1610,9 @@ def participants(table):
             )
             if len(r_cols) == 1:
                 responses = responses[:, 0]
+        covariates = None
+        if c_cols:
+            covariates = np.array([[num(r, c) for c in c_cols] for r in idx])
         ids.append(pid if LAYOUT["participant"] is not None else str(len(ids) + 1))
         subjects.append(
             dict(
@@ -1615,6 +1620,7 @@ def participants(table):
                 observed=observed if masked else None,
                 time_steps=time_steps,
                 responses=responses,
+                covariates=covariates,
             )
         )
     return ids, subjects

@@ -88,6 +88,9 @@ final class _TokenSource implements TrialSource {
 
   @override
   String previousResponse() => '@pr';
+
+  @override
+  String covariate(int j) => '@cv$j';
 }
 
 /// Compiles IR trees to register code, numbering values: an operation on
@@ -221,6 +224,10 @@ final class IrReverse {
     final present = c.reg['@rp'] = c.fresh();
     final resp = c.reg['@r'] = c.fresh();
     final previous = c.reg['@pr'] = c.fresh();
+    final covariates = [
+      for (var j = 0; j < response.covariates.length; j++)
+        c.reg['@cv$j'] = c.fresh(),
+    ];
     // The carried slots, in slot order.
     final carried = [
       for (final v in tc.slotOfVar.keys)
@@ -295,6 +302,7 @@ final class IrReverse {
       presentReg: present,
       responseReg: resp,
       previousReg: previous,
+      covariateRegs: Int32List.fromList(covariates),
       carriedSlots: Int32List.fromList([
         for (final v in carried) tc.slotOfVar[v]!,
       ]),
@@ -324,6 +332,7 @@ final class IrReverse {
     required int presentReg,
     required int responseReg,
     required int previousReg,
+    required Int32List covariateRegs,
     required Int32List carriedSlots,
     required Int32List carriedRegs,
     required Int32List finalRegs,
@@ -339,6 +348,7 @@ final class IrReverse {
        _rp = presentReg,
        _r = responseReg,
        _pr = previousReg,
+       _cv = covariateRegs,
        _carriedSlots = carriedSlots,
        _carried = carriedRegs,
        _finals = finalRegs,
@@ -369,7 +379,8 @@ final class IrReverse {
   final int _primal;
   final List<(int, double)> _consts;
   final int _dt, _logT, _rp, _r, _pr, _objective;
-  final Int32List _in, _ob, _carriedSlots, _carried, _finals, _carriedAdj;
+  final Int32List _in, _ob, _cv, _carriedSlots, _carried, _finals;
+  final Int32List _carriedAdj;
 
   /// Slots whose initial value the likelihood depends on (the others'
   /// adjoints are zero).
@@ -828,6 +839,10 @@ final class IrReverse {
         regs[_r * w + i] = r.isNaN ? 0.0 : r;
         final p = on && t > 0 ? s.responses![t - 1] : double.nan;
         regs[_pr * w + i] = p.isNaN ? -1.0 : p;
+      }
+      final nCov = _cv.length;
+      for (var j = 0; j < nCov; j++) {
+        regs[_cv[j] * w + i] = on ? s.covariates![t * nCov + j] : 0.0;
       }
     }
   }

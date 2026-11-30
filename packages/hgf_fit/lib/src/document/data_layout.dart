@@ -50,7 +50,9 @@ final class LayoutInput {
 /// How a long-format CSV (one row per time step) is read into one
 /// `Subject` per participant: the [inputs] in the network's input order,
 /// the [responseColumns] (with [options], cells hold option labels or
-/// codes), the participant, time or time-step, and group columns, and the
+/// codes), the [covariateColumns] the response reads on each trial (numbers;
+/// empty cells NaN), the participant, time or time-step, and group columns,
+/// and the
 /// [transforms] computed first. What `CompiledDocument.subjects` reads
 /// with, and what the exported Dart scripts write out.
 final class DataLayout {
@@ -58,6 +60,7 @@ final class DataLayout {
     required List<LayoutInput> inputs,
     List<String> responseColumns = const [],
     List<String>? options,
+    List<String> covariateColumns = const [],
     this.participantColumn,
     this.timeColumn,
     this.timeStepColumn,
@@ -71,6 +74,7 @@ final class DataLayout {
        steps = List.unmodifiable(steps),
        responseColumns = List.unmodifiable(responseColumns),
        options = options == null ? null : List.unmodifiable(options),
+       covariateColumns = List.unmodifiable(covariateColumns),
        transforms = List.unmodifiable(transforms) {
     if (timeColumn != null && timeStepColumn != null) {
       throw ArgumentError('Give a time column or a time-step column');
@@ -83,6 +87,10 @@ final class DataLayout {
   final List<LayoutInput> inputs;
   final List<String> responseColumns;
   final List<String>? options;
+
+  /// The response model's covariates ([Subject.covariates]), read from the
+  /// columns of the same names.
+  final List<String> covariateColumns;
   final String? participantColumn, timeColumn, timeStepColumn, groupColumn;
   final List<DocTransform> transforms;
 
@@ -238,6 +246,7 @@ final class DataLayout {
       [i.name, i.columns, i.categories, i.oneHot, i.observedColumn],
     responseColumns,
     options,
+    covariateColumns,
     participantColumn,
     timeColumn,
     timeStepColumn,
@@ -279,11 +288,20 @@ final class DataLayout {
               read.responses(rows[t], responses, t * nr);
             }
           }
+          Float64List? covariates;
+          if (covariateColumns.isNotEmpty) {
+            final nc = covariateColumns.length;
+            covariates = Float64List(nTime * nc);
+            for (var t = 0; t < nTime; t++) {
+              read.covariates(rows[t], covariates, t * nc);
+            }
+          }
           return Subject(
             inputs: u,
             observed: masked ? observed : null,
             timeSteps: timeSteps,
             responses: responses,
+            covariates: covariates,
             id: participantColumn == null ? null : id,
           );
         }(),
@@ -367,6 +385,9 @@ final class LayoutReader {
     responseCols = [
       for (final name in layout.responseColumns) col(name, 'responses'),
     ];
+    covariateCols = [
+      for (final name in layout.covariateColumns) col(name, 'covariate'),
+    ];
     tCol = layout.timeColumn == null ? null : col(layout.timeColumn!, 'time');
     dtCol = layout.timeStepColumn == null
         ? null
@@ -378,6 +399,16 @@ final class LayoutReader {
   late final List<List<int>> inputCols;
   late final List<int?> observedCols;
   late final List<int> responseCols;
+  late final List<int> covariateCols;
+
+  /// [row]'s covariates into `out[off ..]`: numbers, NaN where empty.
+  void covariates(int row, Float64List out, int off) {
+    for (var j = 0; j < covariateCols.length; j++) {
+      final c = covariateCols[j];
+      out[off + j] = csv.isMissing(row, c) ? double.nan : number(row, c);
+    }
+  }
+
   late final int? tCol, dtCol;
 
   double number(int row, int c) =>

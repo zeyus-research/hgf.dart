@@ -279,10 +279,20 @@ final class PythonExport {
   }
 
   /// `expr_readout_surprise(net, responses, *parameters)` for an
-  /// [ExprReadout]: its expressions in JAX.
+  /// [ExprReadout] (`net, responses, covariates, *parameters` when it reads
+  /// covariates: `nTime x nCovariates`): its expressions in JAX.
   static String exprReadoutFunction(ExprReadout r) {
     final names = <String, String>{};
-    final used = <String>{'net', 'responses', 'values', 's', 'm', 'p', 'd'};
+    final used = <String>{
+      'net',
+      'responses',
+      'covariates',
+      'values',
+      's',
+      'm',
+      'p',
+      'd',
+    };
     String unique(String stem) {
       var id = pyIdentifier(stem);
       while (!used.add(id)) {
@@ -295,6 +305,9 @@ final class PythonExport {
       names[b] = unique(b);
     }
     final params = [for (final p in r.parameters.keys) names[p] = unique(p)];
+    for (final c in r.covariates) {
+      names[c] = unique(c);
+    }
     names[ExprReadout.responseVariable] = 'responses';
     names[ExprReadout.previousVariable] = 'previous';
     String py(Expr e) => pyExpr(e, (v) => names[v]!);
@@ -306,6 +319,7 @@ final class PythonExport {
     final b = StringBuffer()
       ..writeln(
         'def expr_readout_surprise(net, responses'
+        '${r.covariates.isEmpty ? '' : ', covariates'}'
         '${[for (final p in params) ', $p'].join()}):',
       )
       ..writeln('    """hgf_fit\'s ExprReadout (${r.kind.name}): $what."""');
@@ -323,6 +337,21 @@ final class PythonExport {
         '["${value.field.pyhgfName}"]',
       );
     }
+    // A missed response scores 0, but a NaN in it (or in that trial's
+    // covariates) would still reach the gradients: jnp.where passes 0 x NaN
+    // back. So compute with 0 there and mask the result.
+    b
+      ..writeln('    missing = jnp.isnan(responses)')
+      ..writeln('    responses = jnp.where(missing, 0.0, responses)');
+    if (r.covariates.isNotEmpty) {
+      b.writeln(
+        '    covariates = jnp.where(missing[:, None], 0.0, '
+        'jnp.asarray(covariates))',
+      );
+    }
+    for (final (j, c) in r.covariates.indexed) {
+      b.writeln('    ${names[c]} = covariates[:, $j]');
+    }
     switch (r.kind) {
       case ExprReadoutKind.choice:
         b
@@ -337,7 +366,7 @@ final class PythonExport {
           ..writeln('        1,')
           ..writeln('    )')
           ..writeln('    logp = jax.nn.log_softmax(values, axis=1)')
-          ..writeln('    k = jnp.nan_to_num(responses).astype(int)')
+          ..writeln('    k = responses.astype(int)')
           ..writeln(
             '    s = -jnp.take_along_axis(logp, k[:, None], axis=1)[:, 0]',
           );
@@ -354,7 +383,7 @@ final class PythonExport {
           '    s = jnp.broadcast_to(${py(r.expressions[0])}, responses.shape)',
         );
     }
-    b.writeln('    return _total(s, responses)');
+    b.writeln('    return _total(s, jnp.where(missing, jnp.nan, 0.0))');
     return b.toString();
   }
 
@@ -551,6 +580,7 @@ final class PythonExport {
       case 'ExprReadout':
         final r = ExprReadout.fromJson(j);
         return 'expr_readout_surprise(net, data["responses"]'
+            '${r.covariates.isEmpty ? '' : ', data["covariates"]'}'
             '${[for (final p in r.parameters.keys) ', ${values[p]}'].join()})';
       case 'ObservationSurprise':
         return switch (j['function']) {
@@ -644,6 +674,7 @@ final class PythonExport {
       observed: data?.observed != null,
       timeSteps: data?.timeSteps != null,
       names: spec.columnNames,
+      covariates: exportCovariates(spec),
     );
     final b = StringBuffer()
       ..writeln(
@@ -764,6 +795,9 @@ final class PythonExport {
         'RESPONSE_COLUMNS = [${cols.responses.map((n) => '"$n"').join(', ')}]',
       )
       ..writeln(
+        'COVARIATE_COLUMNS = [${cols.covariates.map((n) => '"$n"').join(', ')}]',
+      )
+      ..writeln(
         'TIME_STEP_COLUMN = ${cols.timeStep == null ? 'None' : '"${cols.timeStep}"'}',
       )
       ..writeln()
@@ -788,6 +822,9 @@ final class PythonExport {
         ..writeln('        observed=${arr(data.observed, plan.inputs.length)},')
         ..writeln('        time_steps=${arr(data.timeSteps, 0)},')
         ..writeln('        responses=${arr(data.responses, r > 1 ? r : 0)},')
+        ..writeln(
+          '        covariates=${arr(data.covariates, data.covariateNames.length)},',
+        )
         ..writeln('    )');
     }
     final load = spec.dataFile != null
@@ -886,7 +923,8 @@ def _total(surprise, responses):
 
 def gaussian_readout_surprise(net, responses, node, field, precision):
     """Responses ~ N(belief, 1 / precision) (hgf_fit's GaussianReadout)."""
-    d = responses - net.node_trajectories[node][field]
+    # 0 for a missed response (masked below): a NaN would reach the gradient.
+    d = jnp.nan_to_num(responses) - net.node_trajectories[node][field]
     s = 0.5 * (jnp.log(2 * jnp.pi) - jnp.log(precision) + precision * d * d)
     return _total(s, responses)
 
@@ -1022,6 +1060,10 @@ def read_csv(path):
         responses = np.array([[cell(r, c) for c in rc] for r in rows])
         if len(rc) == 1:
             responses = responses[:, 0]
+    covariates = None
+    if COVARIATE_COLUMNS:
+        cc = [column(n) for n in COVARIATE_COLUMNS]
+        covariates = np.array([[cell(r, c) for c in cc] for r in rows])
     time_steps = None
     if TIME_STEP_COLUMN is not None:
         time_steps = np.array([cell(r, column(TIME_STEP_COLUMN)) for r in rows])
@@ -1030,6 +1072,7 @@ def read_csv(path):
         observed=observed if flags or (observed == 0).any() else None,
         time_steps=time_steps,
         responses=responses,
+        covariates=covariates,
     )
 ''';
 }

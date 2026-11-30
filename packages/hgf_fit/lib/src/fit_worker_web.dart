@@ -42,10 +42,11 @@ void runFitWorker({FitCodec codec = const FitCodec()}) {
         host.addSubjects(ids, [
           for (var s = 0; s < ids.length; s++)
             Subject(
-              inputs: at(refs[s * 4])!,
-              responses: at(refs[s * 4 + 1]),
-              observed: at(refs[s * 4 + 2]),
-              timeSteps: at(refs[s * 4 + 3]),
+              inputs: at(refs[s * 5])!,
+              responses: at(refs[s * 5 + 1]),
+              observed: at(refs[s * 5 + 2]),
+              timeSteps: at(refs[s * 5 + 3]),
+              covariates: at(refs[s * 5 + 4]),
             ),
         ]);
       case tagDrop:

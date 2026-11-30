@@ -1829,6 +1829,13 @@ class BuilderModel extends ChangeNotifier {
   ) {
     final id = simParticipants > 1 ? _simId(k) : null;
     var s = Subject(inputs: _inputs[k], id: id);
+    if (c.model?.response.covariates case final names? when names.isNotEmpty) {
+      s = Subject(
+        inputs: s.inputs,
+        covariates: _simCovariates(c, s, names),
+        id: id,
+      );
+    }
     if (c.model != null && c.document.response!.readsData) {
       final x = truth[_simId(k)];
       s = c
@@ -1840,6 +1847,65 @@ class BuilderModel extends ChangeNotifier {
           .single;
     }
     return s;
+  }
+
+  /// Simulated participant [s]'s covariates ([names], the readout's data
+  /// columns), read as from loaded data: an input's column, or a transform
+  /// of the inputs' columns. Data the simulation has no column for (a
+  /// condition code, say) fails, saying so.
+  Float64List _simCovariates(
+    CompiledDocument c,
+    Subject s,
+    List<String> names,
+  ) {
+    // The simulation fills the inputs' columns; toCsv also writes a column
+    // per covariate, empty where the subject has none.
+    final plain = c.toCsv([s]);
+    final filled = {
+      for (final i in c.layout.inputs) ...[...i.columns, ?i.observedColumn],
+    };
+    var table = plain;
+    if (!names.every(filled.contains)) {
+      // The transforms, from the inputs' raw columns.
+      final derived = {for (final t in c.document.transforms) t.name};
+      final keep = [
+        for (final (i, h) in plain.header.indexed)
+          if (!derived.contains(h) &&
+              (filled.contains(h) || !names.contains(h)))
+            i,
+      ];
+      try {
+        table = c.transform(
+          CsvData(
+            [for (final i in keep) plain.header[i]],
+            [
+              for (final row in plain.rows) [for (final i in keep) row[i]],
+            ],
+          ),
+        );
+      } on FormatException catch (e) {
+        throw StateError(
+          'The covariates (${names.join(', ')}) need data: ${e.message}',
+        );
+      }
+    }
+    final nTime = s.inputs.length ~/ c.network.nInputColumns;
+    final missing = [
+      for (final n in names)
+        if (!table.header.contains(n)) n,
+    ];
+    if (missing.isNotEmpty || table.rows.length != nTime) {
+      throw StateError(
+        'Simulated data has no ${missing.isEmpty ? 'per-step values for' : 'column'} '
+        '${(missing.isEmpty ? names : missing).join(', ')}: load data, or '
+        'make each covariate an input column or a transform of them',
+      );
+    }
+    final cols = [for (final n in names) table.header.indexOf(n)];
+    return Float64List.fromList([
+      for (var t = 0; t < nTime; t++)
+        for (final col in cols) table.number(t, col) ?? double.nan,
+    ]);
   }
 
   /// The preview's parameter values for [participant]: its estimates (when

@@ -635,6 +635,7 @@ final class RecoveryJob extends FitJobSpec<RecoveryOutcome> {
     inputs: base.inputs,
     observed: seen ?? base.observed,
     responses: responses,
+    covariates: base.covariates,
     id: id,
   );
 

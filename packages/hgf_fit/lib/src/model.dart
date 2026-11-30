@@ -19,12 +19,15 @@ final class Subject {
   /// [observed] has one flag per trial and input node (`0` marks a missing
   /// observation; the shape of [inputs] when every input is scalar);
   /// [timeSteps] has one entry per trial; [responses] has at least one per
-  /// trial (NaN marks a missed response).
+  /// trial (NaN marks a missed response); [covariates] holds the values the
+  /// response model reads from the data on each trial
+  /// ([ResponseModel.covariates]), row-major `nTime x nCovariates`.
   Subject({
     required this.inputs,
     this.responses,
     this.observed,
     this.timeSteps,
+    this.covariates,
     this.id,
   });
 
@@ -32,6 +35,7 @@ final class Subject {
   final Float64List? responses;
   final Float64List? observed;
   final Float64List? timeSteps;
+  final Float64List? covariates;
 
   /// A label for reports.
   final Object? id;
@@ -379,9 +383,14 @@ final class HgfModel {
         dxdy,
       );
       final (data, observed, perElement) = _data(subjects, subjectOf, g);
-      final bound = _BoundResponse(response, params, _responseNames.length, [
-        for (final e in g.elements) subjects[subjectOf[e]].responses,
-      ], paramTangents);
+      final bound = _BoundResponse(
+        response,
+        params,
+        _responseNames.length,
+        [for (final e in g.elements) subjects[subjectOf[e]].responses],
+        [for (final e in g.elements) subjects[subjectOf[e]].covariates],
+        paramTangents,
+      );
       final grad = exact ? Float64List(b * k) : null;
       final totals = batch.surprise(
         data,
@@ -692,6 +701,7 @@ final class HgfModel {
       batch.reset();
       final p = _responseNames.length;
       final ns = response.stateSize;
+      final nCov = response.covariates.length;
       final state = Float64List(b * ns);
       for (var t = 0; t < g.nTime; t++) {
         row.setRange(0, width, data, t * width);
@@ -714,6 +724,8 @@ final class HgfModel {
             rng,
             state: state,
             stateAt: j * ns,
+            covariates: subjects[subjectOf[g.elements[j]]].covariates,
+            covariatesAt: t * nCov,
           );
           if (ns > 0) response.advanceState(state, j * ns, o[t], params, j * p);
         }
@@ -778,6 +790,7 @@ final class HgfModel {
       batch.reset();
       final p = _responseNames.length;
       final ns = response.stateSize;
+      final nCov = response.covariates.length;
       final state = Float64List(b * ns);
       for (var t = 0; t < g.nTime; t++) {
         final dt = g.timeSteps?[t] ?? 1.0;
@@ -800,6 +813,8 @@ final class HgfModel {
             rng,
             state: state,
             stateAt: j * ns,
+            covariates: subjects[s].covariates,
+            covariatesAt: t * nCov,
           );
           if (ns > 0) {
             response.advanceState(state, j * ns, choice, params, j * p);
@@ -831,6 +846,7 @@ final class HgfModel {
           observed: seen[s],
           timeSteps: subjects[s].timeSteps,
           responses: choices[s],
+          covariates: subjects[s].covariates,
           id: subjects[s].id,
         ),
     ];
@@ -883,6 +899,7 @@ final class HgfModel {
       if (s.inputs.length != nTime * nCols) {
         throw ArgumentError('Coupled subjects need the same number of steps');
       }
+      _validateCovariates(s, nTime);
       final ts = s.timeSteps;
       for (var t = 0; t < nTime; t++) {
         if ((ts?[t] ?? 1.0) != (steps?[t] ?? 1.0)) {
@@ -923,6 +940,8 @@ final class HgfModel {
           rng,
           state: state,
           stateAt: s * ns,
+          covariates: subjects[s].covariates,
+          covariatesAt: t * response.covariates.length,
         );
         if (ns > 0) response.advanceState(state, s * ns, now[s], params, s * p);
         u.setRange(s * nCols, (s + 1) * nCols, subjects[s].inputs, t * nCols);
@@ -970,6 +989,7 @@ final class HgfModel {
           observed: seen[s],
           timeSteps: subjects[s].timeSteps,
           responses: choices[s],
+          covariates: subjects[s].covariates,
           id: subjects[s].id,
         ),
     ];
@@ -1151,12 +1171,32 @@ final class HgfModel {
     if (s.timeSteps case final ts? when ts.length != nTime) {
       throw ArgumentError('$s: timeSteps must have one entry per trial');
     }
+    _validateCovariates(s, nTime);
     if (needResponses && response.usesResponses) {
       final r = s.responses;
       if (r == null) throw ArgumentError('$s has no responses');
       if (r.length < nTime) {
         throw ArgumentError('$s: ${r.length} responses for $nTime trials');
       }
+    }
+  }
+
+  /// [Subject.covariates] has [ResponseModel.covariates] values per trial.
+  void _validateCovariates(Subject s, int nTime) {
+    final nCov = response.covariates.length;
+    if (nCov == 0) return;
+    final c = s.covariates;
+    if (c == null) {
+      throw ArgumentError(
+        '$s has no covariates; the response model reads '
+        '${response.covariates.join(', ')}',
+      );
+    }
+    if (c.length != nTime * nCov) {
+      throw ArgumentError(
+        '$s: ${c.length} covariate values for $nTime trials x $nCov '
+        'covariates',
+      );
     }
   }
 
@@ -1194,14 +1234,19 @@ final class _BoundResponse extends ResponseFunction {
     this.model,
     this.params,
     this.nParams,
-    this.responses, [
+    this.responses,
+    this.covariates, [
     this.paramTangents,
-  ]);
+  ]) : _nCov = model.covariates.length;
 
   final ResponseModel model;
   final Float64List params;
   final int nParams;
   final List<Float64List?> responses;
+
+  /// Per element, its subject's [Subject.covariates].
+  final List<Float64List?> covariates;
+  final int _nCov;
   final Float64List? paramTangents;
 
   ResponsePartials? _partials;
@@ -1265,6 +1310,8 @@ final class _BoundResponse extends ResponseFunction {
         params,
         offset,
         p,
+        covariates: covariates[element],
+        covariatesAt: t * _nCov,
       );
     }
     _stateFor(element, t);
@@ -1279,6 +1326,8 @@ final class _BoundResponse extends ResponseFunction {
       p,
       state: _state,
       stateAt: element * model.stateSize,
+      covariates: covariates[element],
+      covariatesAt: t * _nCov,
     );
     _advance(element, response);
     return s;
@@ -1301,6 +1350,8 @@ final class _BoundResponse extends ResponseFunction {
         r == null || t == 0 ? double.nan : r[t - 1],
         params,
         element * nParams,
+        covariates: covariates[element],
+        covariatesAt: t * _nCov,
       );
     }
     _stateFor(element, t);
@@ -1314,6 +1365,8 @@ final class _BoundResponse extends ResponseFunction {
       element * nParams,
       state: _state,
       stateAt: element * model.stateSize,
+      covariates: covariates[element],
+      covariatesAt: t * _nCov,
     );
     _advance(element, response);
     return s;

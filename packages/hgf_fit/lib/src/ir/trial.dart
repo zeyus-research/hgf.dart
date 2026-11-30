@@ -59,6 +59,10 @@ sealed class GpuResponse {
   /// Parameter defaults, in slot order.
   List<double> get defaults => const [];
 
+  /// The per-trial data values the response reads ([TrialSource.covariate]
+  /// `j` is the `j`-th), in order.
+  List<String> get covariates => const [];
+
   /// Slots the response carries from trial to trial (`ckₖ`, from 0), laid
   /// out before its parameters.
   int get stateSlots => 0;
@@ -181,14 +185,19 @@ final class GpuExprReadout extends GpuResponse {
     required List<Expr> expressions,
     required Map<String, ({int node, NodeField field})> beliefs,
     required Map<String, double> parameters,
+    List<String> covariates = const [],
   }) : expressions = List.unmodifiable(expressions),
        beliefs = Map.unmodifiable(beliefs),
-       parameters = Map.unmodifiable(parameters);
+       parameters = Map.unmodifiable(parameters),
+       covariates = List.unmodifiable(covariates);
 
   final String kind;
   final List<Expr> expressions;
   final Map<String, ({int node, NodeField field})> beliefs;
   final Map<String, double> parameters;
+
+  @override
+  final List<String> covariates;
 
   @override
   List<double> get defaults => parameters.values.toList();
@@ -235,6 +244,10 @@ abstract interface class TrialSource {
   /// The previous trial's response (`f32`), or `-1` where there is none (the
   /// first trial, or a missed response): no option's index.
   String previousResponse();
+
+  /// This trial's value of the response's covariate [j]
+  /// ([GpuResponse.covariates]; `f32`).
+  String covariate(int j);
 }
 
 /// The result of [TrialCompiler.compile].
@@ -2376,15 +2389,27 @@ final class _Pass {
         :final expressions,
         :final beliefs,
         :final parameters,
+        :final covariates,
       ):
         final present = letCond('present', Cond(source.responsePresent()));
         final resp = let('resp', Lit(source.response()));
         final params = parameters.keys.toList();
         Ex? prev;
+        final covs = List<Ex?>.filled(covariates.length, null);
         Ex variable(String name) {
           if (beliefs[name] case final b?) return r(b.node, b.field);
           final j = params.indexOf(name);
           if (j >= 0) return rp(j);
+          final c = covariates.indexOf(name);
+          if (c >= 0) {
+            // 0 on a trial without a response: its surprise is masked,
+            // but a NaN covariate there would still reach the adjoints
+            // (0 x NaN).
+            return covs[c] ??= let(
+              'cov$c',
+              sel(zero, Lit(source.covariate(c)), present),
+            );
+          }
           if (name == 'response') return resp;
           if (name == 'previous') {
             return prev ??= let('prev', Lit(source.previousResponse()));

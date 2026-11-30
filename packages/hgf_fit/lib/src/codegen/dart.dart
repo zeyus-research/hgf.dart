@@ -390,6 +390,8 @@ final class DartExport {
           if (beliefs.isNotEmpty) 'beliefs: {${beliefs.join(', ')}}',
           if (r.parameters.isNotEmpty)
             'parameters: {${[for (final MapEntry(:key, :value) in r.parameters.entries) '${dartString(key)}: ${dartDouble(value)}'].join(', ')}}',
+          if (r.covariates.isNotEmpty)
+            'covariates: [${r.covariates.map(dartString).join(', ')}]',
         ];
         final src = [for (final e in r.expressions) dartString('$e')];
         return switch (r.kind) {
@@ -459,6 +461,7 @@ final class DartExport {
       observed: data?.observed != null,
       timeSteps: data?.timeSteps != null,
       names: spec.columnNames,
+      covariates: exportCovariates(spec),
     );
     final b = StringBuffer();
     b.writeln(
@@ -549,6 +552,7 @@ final class DartExport {
         '  Float64List? observed,\n'
         '  Float64List? timeSteps,\n'
         '  Float64List? responses,\n'
+        '  Float64List? covariates,\n'
         '});',
       )
       ..writeln()
@@ -571,6 +575,10 @@ final class DartExport {
       ..writeln(
         'const responseColumns = <String>[${cols.responses.map(_str).join(', ')}];',
       )
+      ..writeln("/// The response's covariates (data it reads on each trial).")
+      ..writeln(
+        'const covariateColumns = <String>[${cols.covariates.map(_str).join(', ')}];',
+      )
       ..writeln()
       ..write(_readCsv(cols.timeStep));
     if (data != null) {
@@ -587,6 +595,9 @@ final class DartExport {
         )
         ..writeln(
           '  responses: ${data.responses == null ? 'null' : _float64(data.responses!, '  ')},',
+        )
+        ..writeln(
+          '  covariates: ${data.covariates == null ? 'null' : _float64(data.covariates!, '  ')},',
         )
         ..writeln(');');
     }
@@ -648,6 +659,7 @@ final class DartExport {
       ..writeln('    observed: data.observed,')
       ..writeln('    timeSteps: data.timeSteps,')
       ..writeln('    responses: data.responses,')
+      ..writeln('    covariates: data.covariates,')
       ..writeln('  );')
       ..writeln(
         '  // The mode: L-BFGS with exact gradients (Nelder–Mead where the',
@@ -796,6 +808,7 @@ Data readCsv(String path) {
     }
   }
   final rCols = [for (final name in responseColumns) column(name)];
+  final cCols = [for (final name in covariateColumns) column(name)];
 ${timeStepColumn == null ? '' : "  final ts = column('$timeStepColumn');\n"}  return (
     inputs: inputs,
     observed: flags || missing ? observed : null,
@@ -805,6 +818,12 @@ ${timeStepColumn == null ? '' : "  final ts = column('$timeStepColumn');\n"}  re
         : Float64List.fromList([
             for (final row in rows)
               for (final c in rCols) cell(row, c),
+          ]),
+    covariates: cCols.isEmpty
+        ? null
+        : Float64List.fromList([
+            for (final row in rows)
+              for (final c in cCols) cell(row, c),
           ]),
   );
 }

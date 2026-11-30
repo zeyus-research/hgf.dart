@@ -115,6 +115,11 @@ final class DocResponse {
   /// `ObservationSurprise`).
   bool get readsData => readout['type'] != 'ObservationSurprise';
 
+  /// The data columns an `ExprReadout` reads on each trial (its
+  /// `covariates`: each from the column of the same name).
+  List<String> get covariates =>
+      ((readout['covariates'] as List<Object?>?) ?? const []).cast<String>();
+
   Map<String, Object?> toJson() => {
     'name': name,
     'readout': readout,
@@ -964,6 +969,7 @@ final class CompiledDocument {
           observed: s.observed,
           timeSteps: s.timeSteps,
           responses: r[k],
+          covariates: s.covariates,
           id: s.id,
         ),
     ];
@@ -1137,6 +1143,9 @@ final class CompiledDocument {
     final responseCols = r == null
         ? const <int>[]
         : [for (final c in r.dataColumns) add(c)];
+    final covariateCols = r == null
+        ? const <int>[]
+        : [for (final c in r.covariates) add(c)];
 
     final rows = <List<String>>[];
     for (final (si, s) in subjects.indexed) {
@@ -1177,6 +1186,12 @@ final class CompiledDocument {
             }
           }
           off += w;
+        }
+        if (s.covariates case final cov? when covariateCols.isNotEmpty) {
+          final nc = covariateCols.length;
+          for (var j = 0; j < nc; j++) {
+            row[covariateCols[j]] = _cell(cov[t * nc + j]);
+          }
         }
         if (r != null && s.responses != null) {
           final nr = responseCols.length;
@@ -1248,10 +1263,12 @@ final class CompiledDocument {
         }(),
     ];
     final responseColumns = r == null ? const <String>[] : r.dataColumns;
+    final covariateColumns = r == null ? const <String>[] : r.covariates;
     return DataLayout(
       inputs: ins,
       responseColumns: responseColumns,
       options: r?.options,
+      covariateColumns: covariateColumns,
       participantColumn: d.participantColumn,
       timeColumn: d.timeColumn,
       timeStepColumn: d.timeStepColumn,
@@ -1262,6 +1279,7 @@ final class CompiledDocument {
       deep: document.deepFor([
         for (final i in ins) ...[...i.columns, ?i.observedColumn],
         ...responseColumns,
+        ...covariateColumns,
       ]),
     );
   }();
@@ -1384,6 +1402,8 @@ Map<String, Object?> _bindBeliefs(
   };
   final parameters =
       (readout['parameters'] as Map<String, Object?>?) ?? const {};
+  final covariates = ((readout['covariates'] as List<Object?>?) ?? const [])
+      .cast<String>();
   final sources = switch (readout['kind']) {
     'choice' => (readout['options'] as List<Object?>).cast<String>(),
     'gaussian' => [
@@ -1396,6 +1416,7 @@ Map<String, Object?> _bindBeliefs(
     for (final v in Expr.parse(src).variables) {
       if (beliefs.containsKey(v) ||
           parameters.containsKey(v) ||
+          covariates.contains(v) ||
           v == ExprReadout.responseVariable) {
         continue;
       }

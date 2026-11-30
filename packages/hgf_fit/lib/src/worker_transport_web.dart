@@ -170,13 +170,15 @@ final class _WebTransport extends WorkerTransport {
       });
     }
 
-    final refs = Int32List(subjects.length * 4);
+    // Per subject: inputs, responses, observed, time steps, covariates.
+    final refs = Int32List(subjects.length * 5);
     for (var s = 0; s < subjects.length; s++) {
       final subject = subjects[s];
-      refs[s * 4] = ref(subject.inputs);
-      refs[s * 4 + 1] = ref(subject.responses);
-      refs[s * 4 + 2] = ref(subject.observed);
-      refs[s * 4 + 3] = ref(subject.timeSteps);
+      refs[s * 5] = ref(subject.inputs);
+      refs[s * 5 + 1] = ref(subject.responses);
+      refs[s * 5 + 2] = ref(subject.observed);
+      refs[s * 5 + 3] = ref(subject.timeSteps);
+      refs[s * 5 + 4] = ref(subject.covariates);
     }
     _broadcast(
       [

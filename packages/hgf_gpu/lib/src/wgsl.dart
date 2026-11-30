@@ -343,4 +343,10 @@ final class _Source implements TrialSource {
     return 'select(-1.0f, bitcast<f32>(resp[$i]), '
         't > 0u && (resp[$i] & 0x7fffffffu) <= 0x7f800000u)';
   }
+
+  @override
+  String covariate(int j) => throw UnsupportedError(
+    'HgfKernel (GpuBatch) has no readout covariates yet; fit with '
+    'GpuFitter, which has',
+  );
 }

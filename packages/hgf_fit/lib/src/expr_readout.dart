@@ -42,26 +42,52 @@ enum ExprReadoutKind {
 /// ```
 ///
 /// A variable is a belief (in [beliefs]), a parameter (in [parameters],
-/// fitted by name with `Parameter.response`), `response`, or `previous`:
-/// the previous trial's response, `-1` where there is none (the first
-/// trial, or a missed response), so `where(previous == 2, kappa, 0)` adds
-/// a stickiness to option 2. A missing response (NaN) scores 0.
+/// fitted by name with `Parameter.response`), a covariate (in
+/// [covariates]: a value of the data on this trial, e.g. the stimulus, a
+/// condition code, or the outcome just seen; [Subject.covariates]),
+/// `response`, or `previous`: the previous trial's response, `-1` where
+/// there is none (the first trial, or a missed response), so
+/// `where(previous == 2, kappa, 0)` adds a stickiness to option 2. A
+/// missing response (NaN) scores 0. Covariates are data: they carry no
+/// gradient. A NaN covariate on a trial with a response makes its surprise
+/// `+∞` (the fit rejects the parameters), so give them values on every
+/// trial with a response; on a trial without one they are not read. When
+/// simulating ([HgfModel.simulate]), every trial is drawn, so a NaN
+/// covariate that reaches the expression's value gives a NaN response
+/// there: a missed response, as in the data.
+///
+/// ```dart
+/// // A rating of the outcome just seen and a belief, item by item.
+/// final readout = ExprReadout.gaussian(
+///   mean: 'where(item == 0, a0, a1) + w * outcome + b * mu',
+///   precision: 'prec',
+///   beliefs: {'mu': (node: 1, field: NodeField.mean)},
+///   parameters: {'a0': 4, 'a1': 4, 'w': 0.5, 'b': 0.5, 'prec': 1},
+///   covariates: ['item', 'outcome'],
+/// );
+/// ```
 final class ExprReadout extends ResponseModel {
   ExprReadout._(
     this.kind,
     this.expressions,
     Map<String, ExprBelief> beliefs,
     Map<String, double> parameters,
+    List<String> covariates,
   ) : beliefs = Map.unmodifiable(beliefs),
-      parameters = Map.unmodifiable(parameters) {
-    final names = [...this.beliefs.keys, ...this.parameters.keys];
+      parameters = Map.unmodifiable(parameters),
+      covariates = List.unmodifiable(covariates) {
+    final names = [
+      ...this.beliefs.keys,
+      ...this.parameters.keys,
+      ...this.covariates,
+    ];
     final clash = names.toSet().length != names.length;
     if (clash ||
         names.contains(responseVariable) ||
         names.contains(previousVariable)) {
       throw ArgumentError(
-        'Beliefs and parameters need distinct names, and none may be '
-        '"$responseVariable" or "$previousVariable"',
+        'Beliefs, parameters and covariates need distinct names, and none '
+        'may be "$responseVariable" or "$previousVariable"',
       );
     }
     _vars = [...names, responseVariable, previousVariable];
@@ -74,7 +100,7 @@ final class ExprReadout extends ResponseModel {
       for (final v in e.variables) {
         if (!_vars.contains(v)) {
           throw FormatException(
-            '"$v" is not a belief, a parameter, '
+            '"$v" is not a belief, a parameter, a covariate, '
             '${kind == ExprReadoutKind.surprise ? '"response" ' : ''}'
             'or "previous"',
           );
@@ -97,7 +123,7 @@ final class ExprReadout extends ResponseModel {
                 : null,
         ],
     ];
-    _env = Float64List(nb + np + 2);
+    _env = Float64List(nb + np + this.covariates.length + 2);
     readsPreviousResponse = expressions.any(
       (e) => e.variables.contains(previousVariable),
     );
@@ -108,6 +134,7 @@ final class ExprReadout extends ResponseModel {
     List<String> options, {
     Map<String, ExprBelief> beliefs = const {},
     Map<String, double> parameters = const {},
+    List<String> covariates = const [],
   }) {
     if (options.length < 2) {
       throw ArgumentError.value(options, 'options', 'Needs two or more');
@@ -117,6 +144,7 @@ final class ExprReadout extends ResponseModel {
       [for (final o in options) Expr.parse(o)],
       beliefs,
       parameters,
+      covariates,
     );
   }
 
@@ -126,11 +154,13 @@ final class ExprReadout extends ResponseModel {
     required String precision,
     Map<String, ExprBelief> beliefs = const {},
     Map<String, double> parameters = const {},
+    List<String> covariates = const [],
   }) => ExprReadout._(
     ExprReadoutKind.gaussian,
     [Expr.parse(mean), Expr.parse(precision)],
     beliefs,
     parameters,
+    covariates,
   );
 
   /// Any [surprise] (see [ExprReadoutKind.surprise]).
@@ -138,11 +168,13 @@ final class ExprReadout extends ResponseModel {
     String surprise, {
     Map<String, ExprBelief> beliefs = const {},
     Map<String, double> parameters = const {},
+    List<String> covariates = const [],
   }) => ExprReadout._(
     ExprReadoutKind.surprise,
     [Expr.parse(surprise)],
     beliefs,
     parameters,
+    covariates,
   );
 
   /// The variable holding the response, in a surprise expression.
@@ -165,6 +197,11 @@ final class ExprReadout extends ResponseModel {
 
   @override
   final Map<String, double> parameters;
+
+  /// The data values the expressions read, by variable name, in the order
+  /// of a subject's covariate columns ([Subject.covariates]).
+  @override
+  final List<String> covariates;
 
   late final List<String> _vars;
   late final List<double Function(List<double>)> _values;
@@ -200,6 +237,7 @@ final class ExprReadout extends ResponseModel {
         for (final MapEntry(:key, :value) in parameters.entries)
           key: jsonDouble(value),
       },
+    if (covariates.isNotEmpty) 'covariates': covariates,
   };
 
   /// Reads [toJson]'s output.
@@ -218,11 +256,14 @@ final class ExprReadout extends ResponseModel {
               .entries)
         key: readJsonDouble(value),
     };
+    final covariates = ((json['covariates'] as List<Object?>?) ?? const [])
+        .cast<String>();
     return switch (json['kind']) {
       'choice' => ExprReadout.choice(
         (json['options'] as List<Object?>).cast<String>(),
         beliefs: beliefs,
         parameters: parameters,
+        covariates: covariates,
       ),
       'gaussian' => () {
         final g = json['gaussian'] as Map<String, Object?>;
@@ -231,12 +272,14 @@ final class ExprReadout extends ResponseModel {
           precision: g['precision'] as String,
           beliefs: beliefs,
           parameters: parameters,
+          covariates: covariates,
         );
       }(),
       'surprise' => ExprReadout.surprise(
         json['surprise'] as String,
         beliefs: beliefs,
         parameters: parameters,
+        covariates: covariates,
       ),
       final k => throw FormatException('Bad ExprReadout kind: $k'),
     };
@@ -262,6 +305,8 @@ final class ExprReadout extends ResponseModel {
     double previous,
     Float64List params,
     int offset,
+    Float64List? covariates,
+    int covariatesAt,
   ) {
     var i = 0;
     for (final b in beliefs.values) {
@@ -269,6 +314,17 @@ final class ExprReadout extends ResponseModel {
     }
     for (var j = 0; j < parameters.length; j++) {
       _env[i++] = params[offset + j];
+    }
+    if (this.covariates.isNotEmpty) {
+      if (covariates == null) {
+        throw ArgumentError(
+          'This readout reads covariates (${this.covariates.join(', ')}); '
+          'the subject has none',
+        );
+      }
+      for (var j = 0; j < this.covariates.length; j++) {
+        _env[i++] = covariates[covariatesAt + j];
+      }
     }
     _env[i] = response;
     _env[i + 1] = previous.isNaN ? -1.0 : previous;
@@ -324,9 +380,20 @@ final class ExprReadout extends ResponseModel {
     int offset, {
     Float64List? state,
     int stateAt = 0,
+    Float64List? covariates,
+    int covariatesAt = 0,
   }) {
     if (response.isNaN) return 0.0;
-    _load(network, element, response, previous, params, offset);
+    _load(
+      network,
+      element,
+      response,
+      previous,
+      params,
+      offset,
+      covariates,
+      covariatesAt,
+    );
     final double s;
     switch (kind) {
       case ExprReadoutKind.choice:
@@ -372,9 +439,20 @@ final class ExprReadout extends ResponseModel {
     ResponsePartials partials, {
     Float64List? state,
     int stateAt = 0,
+    Float64List? covariates,
+    int covariatesAt = 0,
   }) {
     if (response.isNaN) return 0.0;
-    _load(network, element, response, previous, params, offset);
+    _load(
+      network,
+      element,
+      response,
+      previous,
+      params,
+      offset,
+      covariates,
+      covariatesAt,
+    );
     // ∂S/∂(each expression's value).
     final Float64List dS;
     final double s;
@@ -436,8 +514,19 @@ final class ExprReadout extends ResponseModel {
     math.Random rng, {
     Float64List? state,
     int stateAt = 0,
+    Float64List? covariates,
+    int covariatesAt = 0,
   }) {
-    _load(network, element, double.nan, previous, params, offset);
+    _load(
+      network,
+      element,
+      double.nan,
+      previous,
+      params,
+      offset,
+      covariates,
+      covariatesAt,
+    );
     switch (kind) {
       case ExprReadoutKind.choice:
         final v = _optionValues();

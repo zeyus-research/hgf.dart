@@ -116,6 +116,7 @@ JsonMap _encodeSubject(Subject s) => {
   'responses': s.responses,
   'observed': s.observed,
   'timeSteps': s.timeSteps,
+  'covariates': s.covariates,
   'id': s.id is num || s.id is String ? s.id : s.id?.toString(),
 };
 
@@ -124,6 +125,7 @@ Subject _decodeSubject(JsonMap j) => Subject(
   responses: j['responses'] as Float64List?,
   observed: j['observed'] as Float64List?,
   timeSteps: j['timeSteps'] as Float64List?,
+  covariates: j['covariates'] as Float64List?,
   id: j['id'],
 );
 

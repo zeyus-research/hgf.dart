@@ -32,6 +32,29 @@ final class ExportSpec {
     if (group != null && !group!.isEmpty && fit == null) {
       throw ArgumentError('A group level needs a fit');
     }
+    if (data case final d?) {
+      final want = _modelCovariates(model);
+      if (want.isNotEmpty && d.covariates == null) {
+        throw ArgumentError(
+          'The response reads covariates (${want.join(', ')}); the data has '
+          'none',
+        );
+      }
+      if (d.covariates != null && !_sameNames(d.covariateNames, want)) {
+        throw ArgumentError(
+          'The data\'s covariates (${d.covariateNames.join(', ')}) are not '
+          'the response\'s (${want.join(', ')})',
+        );
+      }
+    }
+  }
+
+  static bool _sameNames(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
   }
 
   /// `Network.toJson()`.
@@ -134,10 +157,34 @@ final class ExportData {
     this.observed,
     this.timeSteps,
     this.responses,
-  });
+    this.covariates,
+    this.covariateNames = const [],
+  }) {
+    if (covariates case final c?) {
+      if (covariateNames.isEmpty) {
+        throw ArgumentError('Covariates need their names (covariateNames)');
+      }
+      if (c.length % covariateNames.length != 0) {
+        throw ArgumentError(
+          '${c.length} covariate values are not whole rows of '
+          '${covariateNames.length} (${covariateNames.join(', ')})',
+        );
+      }
+    } else if (covariateNames.isNotEmpty) {
+      throw ArgumentError(
+        'covariateNames (${covariateNames.join(', ')}) without covariates',
+      );
+    }
+  }
 
   final Float64List inputs;
   final Float64List? observed, timeSteps, responses;
+
+  /// The response model's covariates per trial (`Subject.covariates`:
+  /// `nTime x covariateNames.length`), written as columns named
+  /// [covariateNames] (the readout's variable names).
+  final Float64List? covariates;
+  final List<String> covariateNames;
 
   /// The number of trials, for a network whose rows are [width] wide.
   int nTime(int width) => inputs.length ~/ width;
@@ -151,13 +198,48 @@ final class ExportData {
   /// for a vector input) and `observed_<node>`.
   ///
   /// [names] replaces these names (the responses' only when there are as
-  /// many as [responsesPerTrial]).
+  /// many as [responsesPerTrial]). The response's [covariates] are columns
+  /// of their own names, after the responses; a covariate may not share a
+  /// name with another column (it would be read from the first of them).
   static ExportColumns columns(
     NetworkPlan plan, {
     int responsesPerTrial = 0,
     bool observed = false,
     bool timeSteps = false,
     ExportColumnNames? names,
+    List<String> covariates = const [],
+  }) {
+    final cols = _columns(
+      plan,
+      responsesPerTrial: responsesPerTrial,
+      observed: observed,
+      timeSteps: timeSteps,
+      names: names,
+      covariates: covariates,
+    );
+    final others = {
+      ...cols.inputs.expand((c) => c),
+      if (observed) ...cols.observed,
+      ...cols.responses,
+      ?cols.timeStep,
+    };
+    for (final c in covariates) {
+      if (others.contains(c)) {
+        throw ArgumentError(
+          'The covariate "$c" has the name of another column; rename it',
+        );
+      }
+    }
+    return cols;
+  }
+
+  static ExportColumns _columns(
+    NetworkPlan plan, {
+    required int responsesPerTrial,
+    required bool observed,
+    required bool timeSteps,
+    required ExportColumnNames? names,
+    required List<String> covariates,
   }) {
     if (names != null) {
       if (names.inputs.length != plan.inputs.length ||
@@ -180,6 +262,7 @@ final class ExportData {
         responses: names.responses.length == responsesPerTrial
             ? names.responses
             : defaults.responses,
+        covariates: covariates,
         timeStep: timeSteps ? names.timeStep : null,
       );
     }
@@ -204,6 +287,7 @@ final class ExportData {
       responses: responsesPerTrial == 1
           ? ['response']
           : [for (var j = 0; j < responsesPerTrial; j++) 'response_$j'],
+      covariates: covariates,
       timeStep: timeSteps ? 'time_step' : null,
     );
   }
@@ -222,7 +306,14 @@ final class ExportData {
       observed: observed != null,
       timeSteps: timeSteps != null,
       names: names,
+      covariates: covariateNames,
     );
+    final nc = covariateNames.length;
+    if (covariates case final c? when c.length != n * nc) {
+      throw ArgumentError(
+        '${c.length} covariate values for $n trials x $nc covariates',
+      );
+    }
     final b = StringBuffer()..writeln(cols.header.join(','));
     for (var t = 0; t < n; t++) {
       final row = <String>[
@@ -235,6 +326,9 @@ final class ExportData {
       }
       for (var j = 0; j < r; j++) {
         row.add(csvNumber(responses![t * r + j]));
+      }
+      for (var j = 0; j < nc; j++) {
+        row.add(csvNumber(covariates![t * nc + j]));
       }
       if (timeSteps case final ts?) row.add(csvNumber(ts[t]));
       b.writeln(row.join(','));
@@ -259,6 +353,7 @@ typedef ExportColumns = ({
   List<String> observed,
   bool writeObserved,
   List<String> responses,
+  List<String> covariates,
   String? timeStep,
 });
 
@@ -268,9 +363,20 @@ extension ExportColumnsHeader on ExportColumns {
     ...inputs.expand((c) => c),
     if (writeObserved) ...observed,
     ...responses,
+    ...covariates,
     ?timeStep,
   ];
 }
+
+/// The covariates of [spec]'s response model (an `ExprReadout`'s), in
+/// order: the columns its exported scripts read for them.
+List<String> exportCovariates(ExportSpec spec) => _modelCovariates(spec.model);
+
+List<String> _modelCovariates(Map<String, Object?>? model) =>
+    (((model?['response'] as Map<String, Object?>?)?['covariates']
+                as List<Object?>?) ??
+            const [])
+        .cast<String>();
 
 /// A number for CSV: empty when missing (NaN), `inf`/`-inf` as in pandas,
 /// otherwise the shortest text that reads back to the same double.

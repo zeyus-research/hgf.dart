@@ -12,8 +12,9 @@ const int noData = 0xffffffff;
 
 /// Entries per subject in the subject table: trial count, then the offsets
 /// (in 32-bit words of the data buffer) of its inputs, observed mask, time
-/// steps and responses ([noData] where absent).
-const int subjectStride = 5;
+/// steps, responses and the response's covariates (`nTime x nCovariates`)
+/// ([noData] where absent).
+const int subjectStride = 6;
 
 /// An [HgfModel]'s likelihood compiled into a WGSL compute shader: one
 /// invocation per batch element (a subject and a parameter vector), with
@@ -107,6 +108,7 @@ final class FitKernel {
     final source = _FitSource(
       model.network.nInputColumns,
       model.network.inputIdxs.length,
+      model.response.covariates.length,
     );
     final trial = c.compile(
       source,
@@ -151,6 +153,7 @@ final class FitKernel {
       ..writeln('  let obsOff = subj[sj + 2u];')
       ..writeln('  let stepOff = subj[sj + 3u];')
       ..writeln('  let respOff = subj[sj + 4u];')
+      ..writeln('  let covOff = subj[sj + 5u];')
       ..writeln('  let xo = B + ${c.nSlots}u;');
     final loads = slotOfVar.keys.where(trial.carried.contains).toList();
     final activeLoads = loads.where(trial.active.contains).toList();
@@ -383,6 +386,7 @@ final class FitKernel {
       ..writeln('  let obsOff = subj[sj + 2u];')
       ..writeln('  let stepOff = subj[sj + 3u];')
       ..writeln('  let respOff = subj[sj + 4u];')
+      ..writeln('  let covOff = subj[sj + 5u];')
       ..writeln('  let xo = B + ${c.nSlots}u;');
     // The primal's variables, for recomputing a segment.
     for (final v in loads) {
@@ -552,9 +556,10 @@ final class FitKernel {
 GpuResponse gpuResponseOf(ResponseModel response) => irResponseOf(response);
 
 final class _FitSource implements TrialSource {
-  _FitSource(this.nCols, this.nIn);
+  _FitSource(this.nCols, this.nIn, this.nCov);
 
-  final int nCols, nIn;
+  /// Data columns, input nodes and covariates per trial.
+  final int nCols, nIn, nCov;
 
   @override
   String input(int c) => 'bitcast<f32>(data[inOff + t * ${nCols}u + ${c}u])';
@@ -570,6 +575,9 @@ final class _FitSource implements TrialSource {
 
   @override
   String previousResponse() => 'respPrev(respOff, t)';
+
+  @override
+  String covariate(int j) => 'covAt(covOff, t * ${nCov}u + ${j}u)';
 }
 
 const String _fitPrelude =
@@ -589,6 +597,10 @@ fn respPresent(off: u32, t: u32) -> bool {
 fn respAt(off: u32, t: u32) -> f32 {
   if (off == ${noData}u) { return 0.0f; }
   return bitcast<f32>(data[off + t]);
+}
+fn covAt(off: u32, i: u32) -> f32 {
+  if (off == ${noData}u) { return 0.0f; }
+  return bitcast<f32>(data[off + i]);
 }
 fn respPrev(off: u32, t: u32) -> f32 {
   if (off == ${noData}u || t == 0u) { return -1.0f; }

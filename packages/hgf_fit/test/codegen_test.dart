@@ -467,6 +467,8 @@ List<_Case> _fixtureCases() {
             inputs: s.inputs,
             observed: s.observed,
             responses: s.responses,
+            covariates: s.covariates,
+            covariateNames: c.model.response.covariates,
           ),
           fit: const ExportMap(restarts: 0),
         ),
