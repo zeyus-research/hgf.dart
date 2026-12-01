@@ -69,6 +69,35 @@ one participant × condition, a single series of ~18 000 steps (individual) to
   generators). `dart compile exe` does not run build hooks, so the GPU build
   needs `dart build cli`, or `WGPU_LIB` pointing at a system wgpu-native.
 
+- **Apple M3 Pro (Metal), 2026-12-01.** Hierarchical NUTS, 54 subjects,
+  4 chains:
+
+  | run | passes | ms/pass |
+  |---|---|---|
+  | partner, 200 iterations, alone | 112 216 | 3.5 |
+  | partner, 2 000 iterations, next to the eval run | 199 445 | 1.5 |
+  | eval (65 steps/subject), next to the partner run | 225 147 | 1.6 |
+  | eval, 4 000 iterations, alone | 437 241 | 4.6 |
+
+  Runs went 2–3x faster per pass when two shared the GPU. Alone, the GPU
+  showed 100% busy at about 700 MHz. Probably each pass is one small
+  dispatch plus a readback, so the GPU idles between passes and macOS
+  keeps its clock low. In practice: run jobs side by side. In hgf_gpu:
+  more work per submission (several leapfrog steps or chains per
+  dispatch, fewer round trips). The CPU pool (12 cores) was slower than
+  the GPU for this. Empirical Bayes was not: 6–11 s on the pool, 18 s
+  with the GPU runner (its Hessians go to the pool anyway).
+- **`HierarchicalFit.summary` recomputed every parameter (fixed).** Each
+  call ran `draws.summary()` (ESS and R̂ for all ~950 joint parameters),
+  so per-subject summaries took minutes. It is now computed once.
+- **Hierarchical progress (done).** `sampleHierarchical` takes a
+  `SamplingProgress`, and the harness prints it every minute.
+- **GPU runner starves the event loop.** The native `read` blocks in
+  `wgpuDevicePoll` inside an `async` function, so a run on `GpuFitter`
+  never yields: timers don't fire and stdout redirected to a file isn't
+  flushed until the end. `GpuFitter.yieldInterval` (null by default) fixes
+  it. The harness sets 1 s. Candidate for the default.
+
 ## Modelling (see RiseTogether-analysis `docs/analysis-plan.md`, section 6)
 
 - Choices identify the cue weight, stickiness and biases well. The

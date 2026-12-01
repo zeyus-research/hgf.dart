@@ -510,7 +510,11 @@ final class HierarchicalFit {
   /// Summary of the group mean (`group: 'mu'`) or sd (`'sigma'`) of a
   /// pooled parameter, of a shared parameter, or of one subject's value.
   ParameterSummary summary(String name, {int? subject, String? group}) =>
-      draws.summary()[model.indexOf(name, subject: subject, group: group)];
+      _summaries[model.indexOf(name, subject: subject, group: group)];
+
+  /// Every joint parameter's summary, computed once (ESS and R̂ over all
+  /// subjects' parameters are costly, and callers ask one at a time).
+  late final List<ParameterSummary> _summaries = draws.summary();
 
   /// Whether every joint parameter has R̂ ≤ [maxRhat] and bulk and tail ESS
   /// of at least [minEss], with no divergences.
@@ -574,7 +578,8 @@ final class HierarchicalFit {
 /// scale per subject, e.g. MAP estimates, if given) moved by a uniform
 /// `±jitter` on the unconstrained scale, redrawn until the density is
 /// finite. Gradients are exact where the subject model allows it, otherwise
-/// forward differences (see `sampleNuts`).
+/// forward differences (see `sampleNuts`). [progress], if given, counts the
+/// transitions as they are done.
 HierarchicalFit sampleHierarchical(
   HierarchicalModel model,
   List<Subject> subjects, {
@@ -587,6 +592,7 @@ HierarchicalFit sampleHierarchical(
   int seed = 0,
   double fdStep = 1e-5,
   Gradients? gradients,
+  SamplingProgress? progress,
 }) => runInline(
   (o) => _sampleHierarchical(
     model,
@@ -600,6 +606,7 @@ HierarchicalFit sampleHierarchical(
     seed,
     fdStep,
     gradients,
+    progress,
     1,
     o,
   ),
@@ -621,6 +628,7 @@ extension SampleHierarchicalOnWorkers on PassRunner {
     int seed = 0,
     double fdStep = 1e-5,
     Gradients? gradients,
+    SamplingProgress? progress,
   }) => run(
     (o) => _sampleHierarchical(
       model,
@@ -634,6 +642,7 @@ extension SampleHierarchicalOnWorkers on PassRunner {
       seed,
       fdStep,
       gradients,
+      progress,
       streams,
       o,
     ),
@@ -652,6 +661,7 @@ Iterable<Step> _sampleHierarchical(
   int seed,
   double fdStep,
   Gradients? gradients,
+  SamplingProgress? progress,
   int streams,
   Out<HierarchicalFit> result,
 ) sync* {
@@ -680,6 +690,7 @@ Iterable<Step> _sampleHierarchical(
       out: out,
     );
   }
+  attachProgress(progress, outs, warmup + draws);
   final dim = theta0.length;
   yield* ensembles.drive((_, y, o) sync* {
     final n = y.length ~/ dim;

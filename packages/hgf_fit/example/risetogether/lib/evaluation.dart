@@ -107,8 +107,10 @@ Map<String, Object?> _p(String name, List<DocTarget> targets, Prior prior) => {
   'transform': prior.defaultTransform.toJson(),
 };
 
-/// The evaluation model, [variant] one of [evalVariants].
-ModelDocument evaluation(String variant) {
+/// The evaluation model, [variant] one of [evalVariants]. With [fixZeta],
+/// the outcome precision is fixed at that value instead of fitted: it trades
+/// off against `credit` (both set how far a team outcome moves `self`).
+ModelDocument evaluation(String variant, {double? fixZeta}) {
   final flags =
       evalFlags(variant) ?? (throw ArgumentError.value(variant, 'variant'));
   final beliefs = flags.contains('b');
@@ -151,26 +153,27 @@ ModelDocument evaluation(String variant) {
     meanExpr = 'where(code < ${code + 0.5}, ${mean(code)}, $meanExpr)';
   }
 
+  final outPrec = {NodeField.precision: ?fixZeta};
   final nodes = <ScalarNode>[
     ScalarNode(
       'self',
       kind: NodeKind.continuousState,
       params: {NodeField.mean: 0, NodeField.precision: 1},
     ),
-    ScalarNode('solo', kind: NodeKind.continuousState),
+    ScalarNode('solo', kind: NodeKind.continuousState, params: outPrec),
     for (var r = 0; r < _blocks; r++) ...[
       ScalarNode(
         'mates$r',
         kind: NodeKind.continuousState,
         params: {NodeField.mean: 0, NodeField.precision: 1},
       ),
-      ScalarNode('team$r', kind: NodeKind.continuousState),
+      ScalarNode('team$r', kind: NodeKind.continuousState, params: outPrec),
       ScalarNode(
         'opp$r',
         kind: NodeKind.continuousState,
         params: {NodeField.mean: 0, NodeField.precision: 1},
       ),
-      ScalarNode('oppin$r', kind: NodeKind.continuousState),
+      ScalarNode('oppin$r', kind: NodeKind.continuousState, params: outPrec),
     ],
   ];
   final edges = <DocEdge>[
@@ -252,7 +255,7 @@ ModelDocument evaluation(String variant) {
   };
 
   return ModelDocument(
-    name: 'risetogether-eval-$variant',
+    name: 'risetogether-eval-$variant${fixZeta == null ? '' : '-zeta$fixZeta'}',
     network: NetworkDocument(nodes: nodes, edges: edges),
     inputs: inputs,
     response: DocResponse(
@@ -284,13 +287,14 @@ ModelDocument evaluation(String variant) {
               couplingTarget(EdgeType.value, 'self', 'team$r'),
             responseTarget('credit'),
           ], _evalPriors.credit),
-        _p('zeta', [
-          nodeTarget('solo', NodeField.precision),
-          for (var r = 0; r < _blocks; r++) ...[
-            nodeTarget('team$r', NodeField.precision),
-            nodeTarget('oppin$r', NodeField.precision),
-          ],
-        ], _evalPriors.zeta),
+        if (fixZeta == null)
+          _p('zeta', [
+            nodeTarget('solo', NodeField.precision),
+            for (var r = 0; r < _blocks; r++) ...[
+              nodeTarget('team$r', NodeField.precision),
+              nodeTarget('oppin$r', NodeField.precision),
+            ],
+          ], _evalPriors.zeta),
       ],
       for (final a in ['a_solo', 'a_tself', 'a_team', 'a_opp'])
         _p(a, [responseTarget(a)], _evalPriors.a),

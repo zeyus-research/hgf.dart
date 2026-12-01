@@ -262,7 +262,7 @@ final class PosteriorDraws {
   }
 }
 
-/// How far a [sampleNuts] run has got: pass one in and read it while the
+/// How far a [sampleNuts] or `sampleHierarchical` run has got: pass one in and read it while the
 /// run goes on (it is updated on the calling isolate, between passes).
 final class SamplingProgress {
   List<ChainOutput> _chains = const [];
@@ -289,6 +289,14 @@ final class SamplingProgress {
   /// [completed] / [total], 0 before the start.
   double get fraction => total == 0 ? 0 : completed / total;
 }
+
+/// Points [progress] at the [chains] of a run of [perChain] transitions
+/// each (for samplers outside this library; not exported).
+void attachProgress(
+  SamplingProgress? progress,
+  List<ChainOutput> chains,
+  int perChain,
+) => progress?._attach(chains, perChain);
 
 /// The posterior draws of a [sampleNuts] call, one per subject, with what
 /// they cost.

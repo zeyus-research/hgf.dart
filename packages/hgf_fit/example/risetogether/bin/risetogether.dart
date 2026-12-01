@@ -77,6 +77,7 @@ Usage: dart run example/risetogether/risetogether.dart <derivative root> [option
                               datasets from known populations, refitted by
                               empirical Bayes (recovery_group.csv)
   --fix-omega1 <v>            fix the cue's tonic volatility at v
+  --fix-zeta <v>              (eval) fix the outcome precision at v
   --drift                     a drift (value) parent on the cue: the filter extrapolates
   --cue vel|tilt              what the HGF tracks: ball velocity, or the paddle's
                               tilt 300 ms before the response (default vel)
@@ -85,6 +86,9 @@ Usage: dart run example/risetogether/risetogether.dart <derivative root> [option
   --condition individual|joint  which trials (default joint)
   --sessions 1,2,...          rt_session_id of participants.tsv (default all)
   --group                     empirical Bayes over participants (default: each alone)
+  --shared a,b,...            (with --group --nuts) these parameters take one value
+                              for everyone; the rest stay pooled. Skips empirical
+                              Bayes, which can't share parameters
   --out <dir>                 where results go
   --outputs                   also write per-step trajectories (outputs.csv)
   --emit                      also write data.csv and the generated Dart/Python scripts
@@ -451,14 +455,17 @@ ModelDocument _perception(String condition, String cue) => ModelDocument(
   data: _data(condition),
 );
 
-/// Population of a pooled parameter: around its prior's centre.
-DocGroup _group(ModelDocument doc) => DocGroup(
+/// Population of a pooled parameter: around its prior's centre. The
+/// [shared] parameters take one value for everyone instead.
+DocGroup _group(ModelDocument doc, [Set<String> shared = const {}]) => DocGroup(
   pooled: {
     for (final p in doc.parameters)
-      p['name']! as String: DocPopulation.around(
-        const FitCodec().decodePrior(p['prior']! as Map<String, Object?>),
-      ),
+      if (!shared.contains(p['name']))
+        p['name']! as String: DocPopulation.around(
+          const FitCodec().decodePrior(p['prior']! as Map<String, Object?>),
+        ),
   },
+  shared: shared,
 );
 
 /// The derivative's tables of the chosen sessions, merged.
@@ -560,6 +567,7 @@ Future<void> recover(
             observed: s.observed,
             timeSteps: s.timeSteps,
             responses: resp,
+            covariates: f.subject.covariates,
             id: id,
           ),
         );
@@ -726,6 +734,7 @@ Future<void> recoverPopulation(
             observed: s.observed,
             timeSteps: s.timeSteps,
             responses: resp,
+            covariates: subjects[i].covariates,
             id: subjects[i].id,
           );
         }(),
@@ -864,10 +873,11 @@ Future<void> main(List<String> args) async {
   var runnerName = 'pool';
   NutsSettings? nuts;
   var chains = 4, warmup = 500, draws = 500, maxDepth = 10;
-  double? fixOmega1;
+  double? fixOmega1, fixZeta;
   var drift = false;
   var recoverGroup = 0;
   Set<int>? sessions;
+  var shared = <String>{};
   var group = false, outputs = false, emit = false;
   for (var i = 0; i < args.length; i++) {
     final a = args[i];
@@ -896,6 +906,8 @@ Future<void> main(List<String> args) async {
         maxDepth = int.parse(value());
       case '--fix-omega1':
         fixOmega1 = double.parse(value());
+      case '--fix-zeta':
+        fixZeta = double.parse(value());
       case '--drift':
         drift = true;
       case '--recover-group':
@@ -910,6 +922,8 @@ Future<void> main(List<String> args) async {
         outPath = value();
       case '--group':
         group = true;
+      case '--shared':
+        shared = value().split(',').toSet();
       case '--outputs':
         outputs = true;
       case '--emit':
@@ -936,6 +950,7 @@ Future<void> main(List<String> args) async {
     _fail('Unknown partner --variant $variant');
   }
   if (!{'individual', 'joint'}.contains(condition)) _fail('Bad --condition');
+  if (fixZeta != null && !evalModel) _fail('--fix-zeta is for --model eval');
   if (model == 'm2' && condition != 'joint') _fail('m2 is for joint trials');
   if (!evalModel && !partnerModel && !variants.contains(variant)) {
     _fail('Unknown --variant $variant');
@@ -944,6 +959,12 @@ Future<void> main(List<String> args) async {
   if (model == 'm2' && variant == 'perc') _fail('perc is M1 only');
   if (group && recoverK > 0) _fail('--recover runs without --group');
   if (recoverGroup > 0 && !group) _fail('--recover-group needs --group');
+  if (shared.isNotEmpty && (!group || nuts == null)) {
+    _fail('--shared needs --group and --nuts');
+  }
+  if (shared.isNotEmpty && recoverGroup > 0) {
+    _fail('--recover-group runs empirical Bayes: no --shared');
+  }
   if (!{'pool', 'gpu'}.contains(runnerName)) _fail('Bad --runner');
   if (nuts != null) {
     nuts = (chains: chains, warmup: warmup, draws: draws, maxDepth: maxDepth);
@@ -952,11 +973,15 @@ Future<void> main(List<String> args) async {
   var doc = switch (model) {
     'm1' => m1(condition, variant, cue, structure),
     'm2' => m2(condition, variant, cue, structure),
-    'eval' => evaluation(variant),
+    'eval' => evaluation(variant, fixZeta: fixZeta),
     'partner' => partner(variant),
     _ => _fail('Unknown --model $model'),
   };
-  if (group) doc = doc.copyWith(group: _group(doc));
+  final unknown = shared.difference({
+    for (final p in doc.parameters) p['name']! as String,
+  });
+  if (unknown.isNotEmpty) _fail('--shared: no parameter ${unknown.join(', ')}');
+  if (group) doc = doc.copyWith(group: _group(doc, shared));
   final root = Directory(rootPath);
   final out = Directory(
     outPath ??
@@ -999,17 +1024,25 @@ Future<void> main(List<String> args) async {
   if (runnerName == 'gpu') {
     final backend = WgpuBackend.create() ?? _fail('No wgpu adapter');
     stdout.writeln('GPU: ${backend.description}');
-    workers = GpuFitter(backend, cpu: pool);
+    // Native reads block without yielding to the event loop: yield now and
+    // then so the progress timer fires and stdout is flushed.
+    workers = GpuFitter(backend, cpu: pool)
+      ..yieldInterval = const Duration(seconds: 1);
   } else {
     workers = pool;
   }
   if (group) {
-    final eb = await workers.fitEmpiricalBayes(c.hierarchical!, subjects);
-    lap('empirical Bayes');
-    for (final MapEntry(:key, :value) in eb.populations.entries) {
-      stdout.writeln('  population $key: mean ${value.mean}, sd ${value.sd}');
+    // Empirical Bayes can't share parameters: with --shared, NUTS only.
+    EmpiricalBayesFit? eb;
+    if (shared.isEmpty) {
+      eb = await workers.fitEmpiricalBayes(c.hierarchical!, subjects);
+      lap('empirical Bayes');
+      for (final MapEntry(:key, :value) in eb.populations.entries) {
+        stdout.writeln('  population $key: mean ${value.mean}, sd ${value.sd}');
+      }
     }
     if (nuts case final n?) {
+      final (progress, ticker) = _progress('hierarchical NUTS');
       final hf = await workers.sampleHierarchical(
         c.hierarchical!,
         subjects,
@@ -1017,7 +1050,9 @@ Future<void> main(List<String> args) async {
         chains: n.chains,
         warmup: n.warmup,
         draws: n.draws,
+        progress: progress,
       );
+      ticker.cancel();
       lap('hierarchical NUTS (${hf.passes} passes)');
       stdout.writeln(
         '  ${hf.divergences} divergences, '
@@ -1030,8 +1065,10 @@ Future<void> main(List<String> args) async {
         'parameter,group,mean,sd,q5,median,q95,rhat,ess_bulk,ess_tail',
       ];
       for (final name in names) {
-        for (final g in ['mu', 'sigma']) {
-          final s = hf.summary(name, group: g);
+        for (final g in shared.contains(name) ? ['shared'] : ['mu', 'sigma']) {
+          final s = g == 'shared'
+              ? hf.summary(name)
+              : hf.summary(name, group: g);
           lines.add(
             _csvRow([
               name,
@@ -1057,20 +1094,38 @@ Future<void> main(List<String> args) async {
         '${out.path}/group_nuts_summary.csv',
       ).writeAsStringSync(lines.join('\n'));
       stdout.writeln('  ${hf.divergences} divergences');
+      if (eb == null) {
+        // Per participant: posterior means and sds (shared ones repeated).
+        for (final (i, s) in subjects.indexed) {
+          final sum = [
+            for (final name in names)
+              shared.contains(name)
+                  ? hf.summary(name)
+                  : hf.summary(name, subject: i),
+          ];
+          rows.add([
+            s.id,
+            for (final v in sum) v.mean,
+            for (final v in sum) v.sd,
+            double.nan,
+            double.nan,
+          ]);
+        }
+      }
     }
     if (recoverGroup > 0) {
       await recoverPopulation(
         workers,
         c,
         subjects,
-        eb,
+        eb!,
         recoverGroup,
         math.Random(13),
         out,
         lap,
       );
     }
-    for (final s in eb.subjects) {
+    for (final s in eb?.subjects ?? const <SubjectEstimate>[]) {
       final cov = s.covariance;
       rows.add([
         s.subject.id,

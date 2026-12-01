@@ -308,6 +308,22 @@ void main() {
       }
     });
 
+    test('reports progress', () {
+      final progress = SamplingProgress();
+      expect(progress.fraction, 0);
+      sampleHierarchical(
+        hier(shared: {'mu2'}, pooled: {'omega2'}),
+        subjects,
+        chains: 2,
+        warmup: 20,
+        draws: 7,
+        seed: 1,
+        progress: progress,
+      );
+      expect(progress.total, 2 * 27);
+      expect(progress.completed, progress.total);
+    });
+
     test('exports for ArviZ', () {
       final h = hier(shared: {'mu2'}, pooled: {'omega2'});
       final fit = sampleHierarchical(
